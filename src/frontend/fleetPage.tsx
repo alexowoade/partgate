@@ -432,7 +432,7 @@ const FleetCommandApp = () => {
         <SectionMessage appearance={blastAppearance} title={blastTitle}>
           <Stack space="space.150">
             <Inline space="space.100" shouldWrap>
-              <Badge appearance="important">Total Impacted: {blast.totalImpacted}</Badge>
+              <Lozenge appearance="inprogress" isBold>{"Total Impacted: " + blast.totalImpacted}</Lozenge>
               <Lozenge appearance="removed" isBold>
                 Critical Field Recalls: {blast.closedFieldRecallsCount}
               </Lozenge>
