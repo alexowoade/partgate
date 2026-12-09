@@ -1,0 +1,186 @@
+modules:
+  jira:workflowValidator:
+    - key: partgate-close-validator
+      name: PartGate Repair Close Validator
+      description: Hard-blocks a repair ticket from closing unless part serial, supplier status, second-person sign-off, and SHA-256 receipt pass deterministic checks.
+      function: val-fn
+
+  jira:issuePanel:
+    - key: partgate-issue-panel
+      resource: issue-panel-res
+      resolver:
+        function: panel-fn
+      render: native
+      title: PartGate Verification
+      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+
+  jira:adminPage:
+    - key: partgate-admin-page
+      resource: admin-page-res
+      resolver:
+        function: admin-fn
+      render: native
+      title: PartGate Admin & Demo Seeder
+
+  rovo:agent:
+    - key: partgate-investigator
+      name: PartGate Investigator
+      description: Investigates supplier risk history, audits cross-project repair exposure via Teamwork Graph, parses messy repair notes into structured part claims, and drafts second-person escalations. Never approves or bypasses gates.
+      prompt: >
+        You are PartGate Investigator, a compliance assistant for maintenance and repair teams.
+        Your job is to extract part numbers, serial numbers, supplier IDs, and batch codes from messy technician notes,
+        investigate supplier history and cross-project Teamwork Graph repair exposure, and draft escalation notes for second-person approvers when a gate is blocked.
+        CRITICAL RULE: You are an investigator, never the decider. You cannot approve repairs, override duplicate serial blocks,
+        or bypass the Forge workflow validator. Always cite exact deterministic failure codes returned by your actions.
+      conversationStarters:
+        - Check if this repair ticket is ready to close
+        - Audit my repair tickets across Jira using Teamwork Graph
+        - Parse my repair notes and stage the part claim
+        - Investigate supplier history for this part
+      actions:
+        - check-part-gate
+        - get-supplier-history
+        - audit-repair-graph
+        - stage-part-claim
+        - draft-escalation
+
+  rovo:mcp:
+    - key: partgate-mcp
+      name: PartGate MCP Server
+      tools:
+        - check-part-gate
+        - get-supplier-history
+        - audit-repair-graph
+        - stage-part-claim
+        - draft-escalation
+
+  action:
+    - key: check-part-gate
+      name: Check Part Gate
+      function: act-check-fn
+      actionVerb: GET
+      description: Runs deterministic duplicate-serial, supplier-flag, and second-person sign-off checks for a Jira repair issue.
+      inputs:
+        issueKey:
+          title: Issue Key
+          type: string
+          required: true
+          description: Jira issue key (e.g., REP-42)
+
+    - key: get-supplier-history
+      name: Get Supplier History
+      function: act-hist-fn
+      actionVerb: GET
+      description: Returns supplier approval status, flag reasons, prior verified ledger repairs, and live Teamwork Graph cross-ticket exposure for this supplier.
+      inputs:
+        supplierId:
+          title: Supplier ID
+          type: string
+          required: true
+          description: Normalized supplier identifier (e.g., SUP-OEM-01)
+
+    - key: audit-repair-graph
+      name: Audit Repair Teamwork Graph
+      function: act-graph-fn
+      actionVerb: GET
+      description: Queries Atlassian Teamwork Graph for Jira work items reported by or assigned to the current user and cross-references them against PartGate claims to detect blocked repairs, flagged-supplier exposure, and duplicate serial reuse across projects.
+      inputs:
+        supplierId:
+          title: Optional Supplier ID Filter
+          type: string
+          required: false
+          description: Optional supplier ID (e.g., SUP-BAD-99) to filter the Teamwork Graph repair audit
+
+    - key: stage-part-claim
+      name: Stage Part Claim
+      function: act-stage-fn
+      actionVerb: UPDATE
+      description: Saves parsed part number, serial number, supplier ID, and batch code onto a Jira repair ticket for deterministic verification.
+      inputs:
+        issueKey:
+          title: Issue Key
+          type: string
+          required: true
+          description: Jira issue key
+        partNumber:
+          title: Part Number
+          type: string
+          required: true
+          description: Replacement part number
+        serialNumber:
+          title: Serial Number
+          type: string
+          required: true
+          description: Unique serial number on the replacement part
+        supplierId:
+          title: Supplier ID
+          type: string
+          required: true
+          description: Supplier identifier
+        batchCode:
+          title: Batch Code
+          type: string
+          required: false
+          description: Optional manufacturing batch code
+
+    - key: draft-escalation
+      name: Draft Second-Person Escalation
+      function: act-esc-fn
+      actionVerb: CREATE
+      description: Posts an advisory escalation comment on the Jira issue summarizing deterministic gate blockers for a second-person approver.
+      inputs:
+        issueKey:
+          title: Issue Key
+          type: string
+          required: true
+          description: Jira issue key
+        summary:
+          title: Escalation Summary
+          type: string
+          required: true
+          description: Concise summary of the gate failure and required human action
+
+  function:
+    - key: val-fn
+      handler: forge/validator.run
+    - key: panel-fn
+      handler: forge/panelResolver.handler
+    - key: admin-fn
+      handler: forge/adminResolver.handler
+    - key: act-check-fn
+      handler: forge/actions.checkPartGate
+    - key: act-hist-fn
+      handler: forge/actions.getSupplierHistory
+    - key: act-graph-fn
+      handler: forge/actions.auditRepairGraph
+    - key: act-stage-fn
+      handler: forge/actions.stagePartClaim
+    - key: act-esc-fn
+      handler: forge/actions.draftEscalation
+
+resources:
+  - key: issue-panel-res
+    path: src/frontend/issuePanel.tsx
+  - key: admin-page-res
+    path: src/frontend/adminPage.tsx
+
+permissions:
+  scopes:
+    - storage:app
+    - read:jira-work
+    - write:jira-work
+    - read:jira-user
+    - read:graph:user:atlassian
+    - read:graph:issue:jira
+
+app:
+  runtime:
+    name: nodejs22.x
+  id: ari:cloud:ecosystem::app/ce96447e-d647-4341-abac-17a829da7394
+  rovo:
+    tag: partgate
+    description: Deterministic repair part compliance gate and audit tools
+    keywords:
+      - part-gate
+      - compliance
+      - repair-audit

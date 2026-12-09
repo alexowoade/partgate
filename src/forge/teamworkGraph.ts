@@ -1,0 +1,265 @@
+import api, { route } from '@forge/api';
+import { evaluatePartGate, normalizeCode } from '../core/gate';
+import { getGateContext, getPartClaim, getStoredReceipt } from './storage';
+
+export interface GraphWorkItem {
+  id: string;
+  key: string;
+  summary: string;
+  webUrl: string;
+  statusName: string;
+  relations: Array<'REPORTED' | 'ASSIGNED'>;
+}
+
+export interface AuditedGraphRepair {
+  issueKey: string;
+  summary: string;
+  statusName: string;
+  webUrl: string;
+  relations: Array<'REPORTED' | 'ASSIGNED'>;
+  partNumber: string;
+  serialNumber: string;
+  supplierId: string;
+  supplierStatus: string;
+  allowed: boolean;
+  failureCodes: string[];
+  receiptHash: string | null;
+}
+
+export interface RepairGraphAudit {
+  userAri: string;
+  graphItemsScanned: number;
+  trackedRepairsCount: number;
+  blockedRepairsCount: number;
+  flaggedSupplierIssues: string[];
+  duplicateSerialIssues: string[];
+  trackedRepairs: AuditedGraphRepair[];
+  graphErrors: string[];
+}
+
+interface TwgEdge {
+  node?: {
+    id?: string;
+    key?: string;
+    summary?: string;
+    webUrl?: string;
+    status?: { name?: string };
+  };
+}
+
+interface TwgResponse {
+  data?: Record<string, { edges?: TwgEdge[] } | null>;
+  errors?: Array<{ message?: string }>;
+}
+
+const REPORTED_OP = 'partgate_reportedRepairs';
+const ASSIGNED_OP = 'partgate_assignedRepairs';
+
+const REPORTED_QUERY = `
+query ${REPORTED_OP}($userId: ID!) {
+  atlassianUserReportedJiraWorkItems(userId: $userId, first: 25) {
+    edges {
+      node {
+        ... on JiraWorkItem {
+          id
+          key
+          summary
+          webUrl
+          status {
+            name
+          }
+        }
+      }
+    }
+  }
+}
+`;
+
+const ASSIGNED_QUERY = `
+query ${ASSIGNED_OP}($userId: ID!) {
+  atlassianUserAssignedJiraWorkItems(userId: $userId, first: 25) {
+    edges {
+      node {
+        ... on JiraWorkItem {
+          id
+          key
+          summary
+          webUrl
+          status {
+            name
+          }
+        }
+      }
+    }
+  }
+}
+`;
+
+export function isNeedsAuthError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { name?: string; code?: string; message?: string };
+  return (
+    e.name === 'NEEDS_AUTHENTICATION_ERR' ||
+    e.code === 'NEEDS_AUTHENTICATION_ERR' ||
+    e.message === 'Authentication Required'
+  );
+}
+
+async function resolveCurrentAccountId(providedAccountId?: string): Promise<string> {
+  if (providedAccountId && providedAccountId.trim().length > 0) {
+    return providedAccountId.trim();
+  }
+  const res = await api.asUser().requestJira(route`/rest/api/3/myself`, {
+    headers: { Accept: 'application/json' },
+  });
+  if (!res.ok) {
+    throw new Error(`Unable to resolve current user accountId (${res.status}).`);
+  }
+  const me = (await res.json()) as { accountId?: string };
+  if (!me.accountId) {
+    throw new Error('Jira /myself response did not include accountId.');
+  }
+  return me.accountId;
+}
+
+async function runCuratedQuery(
+  query: string,
+  operationName: string,
+  fieldName: string,
+  userAri: string
+): Promise<{ edges: TwgEdge[]; errors: string[] }> {
+  try {
+    const response = await api
+      .asUser()
+      .requestTeamworkGraph(query, { userId: userAri }, operationName);
+    const rawText = await response.text();
+    let parsed: TwgResponse = {};
+    try {
+      parsed = JSON.parse(rawText) as TwgResponse;
+    } catch {
+      return {
+        edges: [],
+        errors: [`${fieldName}: HTTP ${response.status} non-JSON response: ${rawText.slice(0, 200)}`],
+      };
+    }
+
+    const errors = (parsed.errors ?? []).map(
+      (e) => `${fieldName}: ${e.message ?? 'Unknown GraphQL error'}`
+    );
+    if (!response.ok && errors.length === 0) {
+      errors.push(`${fieldName}: HTTP ${response.status}`);
+    }
+
+    const edges = parsed.data?.[fieldName]?.edges ?? [];
+    return { edges, errors };
+  } catch (err: unknown) {
+    // Propagate Forge per-user OAuth consent errors so Jira/Rovo shows "Allow access"
+    if (isNeedsAuthError(err)) {
+      throw err;
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    return { edges: [], errors: [`${fieldName}: ${msg}`] };
+  }
+}
+
+export async function auditUserRepairGraph(options?: {
+  accountId?: string;
+  filterSupplierId?: string;
+}): Promise<RepairGraphAudit> {
+  const accountId = await resolveCurrentAccountId(options?.accountId);
+  const userAri = `ari:cloud:identity::user/${accountId}`;
+
+  const [reportedRes, assignedRes, gateContext] = await Promise.all([
+    runCuratedQuery(REPORTED_QUERY, REPORTED_OP, 'atlassianUserReportedJiraWorkItems', userAri),
+    runCuratedQuery(ASSIGNED_QUERY, ASSIGNED_OP, 'atlassianUserAssignedJiraWorkItems', userAri),
+    getGateContext(),
+  ]);
+
+  const graphErrors = [...reportedRes.errors, ...assignedRes.errors];
+  const itemMap = new Map<string, GraphWorkItem>();
+
+  const ingest = (edges: TwgEdge[], relation: 'REPORTED' | 'ASSIGNED') => {
+    for (const edge of edges) {
+      const node = edge?.node;
+      if (!node?.key) continue;
+      const key = normalizeCode(node.key);
+      const existing = itemMap.get(key);
+      if (existing) {
+        if (!existing.relations.includes(relation)) {
+          existing.relations.push(relation);
+        }
+      } else {
+        itemMap.set(key, {
+          id: node.id ?? key,
+          key,
+          summary: node.summary ?? '',
+          webUrl: node.webUrl ?? '',
+          statusName: node.status?.name ?? 'Unknown',
+          relations: [relation],
+        });
+      }
+    }
+  };
+
+  ingest(reportedRes.edges, 'REPORTED');
+  ingest(assignedRes.edges, 'ASSIGNED');
+
+  const filterSupplier = options?.filterSupplierId
+    ? normalizeCode(options.filterSupplierId)
+    : null;
+
+  const trackedRepairs: AuditedGraphRepair[] = [];
+  const flaggedSupplierIssues: string[] = [];
+  const duplicateSerialIssues: string[] = [];
+  const now = new Date().toISOString();
+
+  for (const item of itemMap.values()) {
+    const [claim, storedReceipt] = await Promise.all([
+      getPartClaim(item.key),
+      getStoredReceipt(item.key),
+    ]);
+    if (!claim) continue;
+
+    const normalizedSupplier = normalizeCode(claim.supplierId);
+    if (filterSupplier && normalizedSupplier !== filterSupplier) {
+      continue;
+    }
+
+    const evaluation = evaluatePartGate({ ...claim, evaluatedAt: now }, gateContext);
+    const supplier = gateContext.suppliers[normalizedSupplier];
+    const failureCodes = evaluation.failures.map((f) => f.code);
+
+    if (failureCodes.includes('FLAGGED_SUPPLIER') || String(supplier?.status ?? '') === 'SUSPENDED') {
+      flaggedSupplierIssues.push(item.key);
+    }
+    if (failureCodes.includes('DUPLICATE_SERIAL')) {
+      duplicateSerialIssues.push(item.key);
+    }
+
+    trackedRepairs.push({
+      issueKey: item.key,
+      summary: item.summary,
+      statusName: item.statusName,
+      webUrl: item.webUrl,
+      relations: item.relations,
+      partNumber: normalizeCode(claim.partNumber),
+      serialNumber: normalizeCode(claim.serialNumber),
+      supplierId: normalizedSupplier,
+      supplierStatus: supplier?.status ?? 'UNKNOWN',
+      allowed: evaluation.allowed,
+      failureCodes,
+      receiptHash: storedReceipt?.sha256 ?? null,
+    });
+  }
+
+  return {
+    userAri,
+    graphItemsScanned: itemMap.size,
+    trackedRepairsCount: trackedRepairs.length,
+    blockedRepairsCount: trackedRepairs.filter((r) => !r.allowed).length,
+    flaggedSupplierIssues,
+    duplicateSerialIssues,
+    trackedRepairs,
+    graphErrors,
+  };
+}
