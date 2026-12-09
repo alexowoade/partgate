@@ -1,36 +1,16 @@
-# Privacy Policy for PartGate
+# PartGate Privacy Policy
 
-Last updated: 8 December 2026
+**Last Updated:** December 2026
 
-PartGate is a Forge app for Jira that gates repair job closure on part authenticity checks. This privacy policy explains what data PartGate accesses and stores.
+PartGate is a 100% native Atlassian Forge application eligible for the **Runs on Atlassian** program.
 
-## Data PartGate accesses
+## Data Storage and Egress
+- **Zero External Egress:** PartGate makes no outbound calls to third-party servers, external APIs, or external LLM providers.
+- **Native Forge Storage:** Part claims, supplier registry entries, serial ledgers, and SHA-256 verification receipts are stored exclusively inside your Atlassian Forge Key-Value Store (`storage:app`).
+- **Teamwork Graph & Jira Scopes:** PartGate reads Jira work items, user identifiers, and Teamwork Graph relationships strictly to evaluate deterministic repair-closure rules and display cross-ticket compliance exposure inside Jira, Rovo, and Atlassian MCP.
 
-PartGate runs entirely inside Atlassian Forge. It accesses only the Jira data needed to perform its checks:
-
-- Jira issue fields for repair tickets (summary, status, and custom part claim fields such as part number, serial number, supplier ID, and batch code)
-- Supplier directory entries stored in Forge storage
-- Serial number ledger entries stored in Forge storage
-
-## Data PartGate stores
-
-PartGate stores the following in Atlassian Forge storage (KVS), scoped to your Atlassian site:
-
-- Supplier records (supplier ID, name, and flagged status)
-- Serial number ledger entries (serial number and the issue it was verified on)
-- Part claim records attached to Jira issues
-- Verification receipts (SHA-256 hashes of the canonical claim payload)
-
-PartGate does not store personal data beyond the Jira account IDs of users who perform second-person sign-off. It does not collect names, email addresses, or other personal information directly.
-
-## Data egress
-
-PartGate is 100% native Forge. It makes no calls to external servers, third-party APIs, or any service outside Atlassian Forge. No data leaves the Atlassian Cloud.
-
-## Data retention
-
-Data stored by PartGate remains in Forge storage for as long as the app is installed on your site. Uninstalling PartGate removes its stored data.
+## Data Retention and Deletion
+Uninstalling PartGate removes app access to your Jira site. Stored app data is governed by Atlassian Forge's standard data retention and deletion policies.
 
 ## Contact
-
-For privacy questions about PartGate, contact Alex Owoade at alexowoade@gmail.com.
+For privacy or support inquiries, open an issue in the PartGate GitHub repository or email alexowoade@gmail.com.
