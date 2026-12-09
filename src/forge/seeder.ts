@@ -4,7 +4,7 @@ import {
   appendChainedReceipt,
   getGateContext,
   recordSerialInLedger,
-  savePartClaim,
+  savePartClaimsBatch,
   saveSuppliers,
   setBatchQuarantine,
 } from './storage';
@@ -18,13 +18,6 @@ export interface SeedDemoSummary {
   demoGuide: string[];
 }
 
-/**
- * Seeds a complete, judge-ready Aviation MRO compliance scenario in one click:
- * - <P>-1: Verified closed repair with Receipt #1 on BATCH-2026-Q4 (becomes Critical Field Recall on quarantine)
- * - <P>-2: Duplicate serial SN-1001 + missing second-person sign-off (hard blocked)
- * - <P>-3: Flagged supplier SUP-BAD-99 + expired lot 2025-11-30 (hard blocked)
- * - <P>-4: Clean open repair on BATCH-2026-Q4 (becomes Open Blocked Repair on quarantine)
- */
 export async function seedChampionshipDemo(rawProjectKey = 'REP'): Promise<SeedDemoSummary> {
   const projectKey = normalizeCode(rawProjectKey || 'REP');
   const now = new Date().toISOString();
@@ -49,7 +42,6 @@ export async function seedChampionshipDemo(rawProjectKey = 'REP'): Promise<SeedD
   };
   await saveSuppliers(suppliers);
 
-  // Ensure BATCH-2026-Q4 starts CLEARED so judges can watch 1-click quarantine trigger live
   await setBatchQuarantine({
     batchCode: 'BATCH-2026-Q4',
     supplierId: 'SUP-OEM-01',
@@ -108,9 +100,8 @@ export async function seedChampionshipDemo(rawProjectKey = 'REP'): Promise<SeedD
     },
   ];
 
-  await Promise.all(claims.map((c) => savePartClaim(c)));
+  await savePartClaimsBatch(claims);
 
-  // Mint Receipt #1 and lock SN-1001 into the serial ledger for <P>-1
   const context = await getGateContext();
   const eval1 = evaluatePartGate(claims[0], context);
   let receiptChainHash = 'GENESIS';

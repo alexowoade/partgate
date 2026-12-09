@@ -58,10 +58,6 @@ export async function setBatchQuarantine(
   return batches;
 }
 
-/**
- * Sharded serial ledger reader: merges any legacy monolithic ledger entries with
- * per-serial keys (`partgate:serial:<SN>`) so upgrades never lose data and scale past 240 KiB.
- */
 export async function getSerialLedger(): Promise<Record<string, SerialLedgerEntry>> {
   const [legacy, index] = await Promise.all([
     kvs.get<Record<string, SerialLedgerEntry>>(LEGACY_LEDGER_KEY),
@@ -116,11 +112,21 @@ export async function getTrackedIssueKeys(): Promise<string[]> {
   return (await kvs.get<string[]>(CLAIM_INDEX_KEY)) ?? [];
 }
 
-async function indexIssueKey(issueKey: string): Promise<void> {
-  const normalized = normalizeCode(issueKey);
+async function indexIssueKeys(issueKeys: string[]): Promise<void> {
   const existing = await getTrackedIssueKeys();
-  if (!existing.includes(normalized)) {
-    await kvs.set(CLAIM_INDEX_KEY, [...existing, normalized]);
+  const merged = new Set(existing.map(normalizeCode));
+  let changed = false;
+
+  for (const key of issueKeys) {
+    const normalized = normalizeCode(key);
+    if (normalized && !merged.has(normalized)) {
+      merged.add(normalized);
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    await kvs.set(CLAIM_INDEX_KEY, Array.from(merged));
   }
 }
 
@@ -130,10 +136,14 @@ export async function getPartClaim(issueKey: string): Promise<PartClaim | null> 
 
 export async function savePartClaim(claim: PartClaim): Promise<void> {
   const normalizedKey = normalizeCode(claim.issueKey);
-  await Promise.all([
-    kvs.set(claimKey(normalizedKey), { ...claim, issueKey: normalizedKey }),
-    indexIssueKey(normalizedKey),
-  ]);
+  await kvs.set(claimKey(normalizedKey), { ...claim, issueKey: normalizedKey });
+  await indexIssueKeys([normalizedKey]);
+}
+
+export async function savePartClaimsBatch(claims: PartClaim[]): Promise<void> {
+  const normalized = claims.map((c) => ({ ...c, issueKey: normalizeCode(c.issueKey) }));
+  await Promise.all(normalized.map((c) => kvs.set(claimKey(c.issueKey), c)));
+  await indexIssueKeys(normalized.map((c) => c.issueKey));
 }
 
 export async function getAllPartClaims(): Promise<PartClaim[]> {
@@ -155,10 +165,6 @@ export async function saveStoredReceipt(
   await kvs.set(receiptKey(issueKey), receipt);
 }
 
-/**
- * Sharded receipt chain reader: reads `partgate:chain:item:1..N` using `partgate:chain:head`,
- * falling back cleanly to any pre-v3.1 monolithic `partgate:receipt-chain` array.
- */
 export async function getReceiptChain(): Promise<ChainedReceipt[]> {
   const head = await kvs.get<ChainHeadMeta>(CHAIN_HEAD_KEY);
   if (head && head.length > 0) {
@@ -191,7 +197,6 @@ export async function appendChainedReceipt(
   if (appended) {
     const head = await kvs.get<ChainHeadMeta>(CHAIN_HEAD_KEY);
     if (!head && existingChain.length > 0) {
-      // One-time migration of legacy chain links into sharded keys
       await saveReceiptChain(chain);
     } else {
       await Promise.all([

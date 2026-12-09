@@ -59,6 +59,15 @@ resolver.define('getFleetDashboard', async ({ context }) => {
   const batches = Object.values(gateContext.quarantinedBatches ?? {});
   const chainVerification = verifyReceiptChain(receiptChain);
 
+  const activeBatch = batches.find((b) => b.status === 'QUARANTINED') ?? null;
+  const activeBlastRadius = activeBatch
+    ? computeRecallBlastRadius(
+        { type: 'BATCH', value: activeBatch.batchCode, reason: activeBatch.reason },
+        claims,
+        gateContext.serialLedger
+      )
+    : null;
+
   return {
     projectKey,
     kpis: {
@@ -69,6 +78,7 @@ resolver.define('getFleetDashboard', async ({ context }) => {
       quarantinedBatchesCount: batches.filter((b) => b.status === 'QUARANTINED').length,
     },
     chainVerification,
+    activeBlastRadius,
     suppliers,
     batches,
     repairs,

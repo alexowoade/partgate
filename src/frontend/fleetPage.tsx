@@ -30,37 +30,59 @@ const FleetCommandApp = () => {
   const [auditPack, setAuditPack] = useState<any>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
-  const loadDashboard = async () => {
+  const loadDashboard = async (hydrateActiveBlast = true) => {
     setLoading(true);
     const res: any = await invoke('getFleetDashboard');
     setData(res);
+    if (hydrateActiveBlast && res?.activeBlastRadius) {
+      setBlastResult({ enforced: true, blastRadius: res.activeBlastRadius });
+      setTargetType(res.activeBlastRadius.target.type);
+      setTargetValue(res.activeBlastRadius.target.value);
+      setReason(res.activeBlastRadius.target.reason);
+    }
     setLoading(false);
   };
 
   useEffect(() => {
-    loadDashboard();
+    loadDashboard(true);
   }, []);
 
   const onSeedDemo = async () => {
     setBusy(true);
     setStatusMsg(null);
+    setBlastResult(null);
+    setSpawnResult(null);
+    setBroadcastResult(null);
     const res: any = await invoke('seedDemoData');
     setStatusMsg(
       `Loaded Aviation MRO Demo Scenario for ${res.projectKey}: ${res.suppliersSeeded} suppliers, ${res.repairsSeeded.join(', ')}, Receipt #1 minted for ${res.receiptMintedFor}.`
     );
-    await loadDashboard();
+    await loadDashboard(false);
     setBusy(false);
   };
 
-  const onRunRecall = async (enforceQuarantine: boolean) => {
+  const onRunRecall = async (
+    enforceQuarantine: boolean,
+    override?: { type: 'BATCH' | 'SUPPLIER'; value: string; reason: string }
+  ) => {
+    const activeType = override?.type ?? targetType;
+    const activeValue = override?.value ?? targetValue;
+    const activeReason = override?.reason ?? reason;
+
+    if (override) {
+      setTargetType(activeType);
+      setTargetValue(activeValue);
+      setReason(activeReason);
+    }
+
     setBusy(true);
     setStatusMsg(null);
     setSpawnResult(null);
     setBroadcastResult(null);
     const res: any = await invoke('runRecallAnalysis', {
-      targetType,
-      targetValue,
-      reason,
+      targetType: activeType,
+      targetValue: activeValue,
+      reason: activeReason,
       enforceQuarantine,
     });
     if (res?.error) {
@@ -69,10 +91,10 @@ const FleetCommandApp = () => {
       setBlastResult(res);
       setStatusMsg(
         enforceQuarantine
-          ? `Quarantine enforced for ${targetType} ${targetValue} — ${res.blastRadius.totalImpacted} repair(s) impacted.`
-          : `Dry-run blast radius computed for ${targetType} ${targetValue}.`
+          ? `Quarantine enforced for ${activeType} ${activeValue} — ${res.blastRadius.totalImpacted} repair(s) impacted.`
+          : `Blast radius computed for ${activeType} ${activeValue} — ${res.blastRadius.totalImpacted} repair(s) impacted.`
       );
-      await loadDashboard();
+      await loadDashboard(false);
     }
     setBusy(false);
   };
@@ -80,8 +102,9 @@ const FleetCommandApp = () => {
   const onClearBatch = async (batchCode: string) => {
     setBusy(true);
     await invoke('clearBatchQuarantine', { batchCode });
+    setBlastResult(null);
     setStatusMsg(`Cleared quarantine on batch ${batchCode}.`);
-    await loadDashboard();
+    await loadDashboard(false);
     setBusy(false);
   };
 
@@ -156,6 +179,7 @@ const FleetCommandApp = () => {
   const handleReasonChange = (e: any) => setReason(e?.target?.value ?? '');
   const handlePreviewRecall = () => onRunRecall(false);
   const handleEnforceRecall = () => onRunRecall(true);
+  const handleRefresh = () => loadDashboard(true);
 
   const blastHead = {
     cells: [
@@ -230,7 +254,7 @@ const FleetCommandApp = () => {
       { key: 'status', content: 'Status' },
       { key: 'batch', content: 'Batch Code' },
       { key: 'reason', content: 'Directive / Reason' },
-      { key: 'action', content: 'Action' },
+      { key: 'action', content: 'Actions' },
     ],
   };
 
@@ -253,13 +277,28 @@ const FleetCommandApp = () => {
           key: 'action',
           content:
             b.status === 'QUARANTINED' ? (
-              <Button
-                appearance="subtle"
-                onClick={() => onClearBatch(b.batchCode)}
-                isDisabled={busy}
-              >
-                Clear Quarantine
-              </Button>
+              <Inline space="space.100">
+                <Button
+                  appearance="subtle"
+                  onClick={() =>
+                    onRunRecall(false, {
+                      type: 'BATCH',
+                      value: b.batchCode,
+                      reason: b.reason,
+                    })
+                  }
+                  isDisabled={busy}
+                >
+                  Inspect Exposure
+                </Button>
+                <Button
+                  appearance="subtle"
+                  onClick={() => onClearBatch(b.batchCode)}
+                  isDisabled={busy}
+                >
+                  Clear Quarantine
+                </Button>
+              </Inline>
             ) : (
               '—'
             ),
@@ -330,7 +369,7 @@ const FleetCommandApp = () => {
             {data.chainVerification.headChainHash}
           </Text>
           <Inline space="space.100">
-            <Button appearance="subtle" isDisabled={busy} onClick={loadDashboard}>
+            <Button appearance="subtle" isDisabled={busy} onClick={handleRefresh}>
               Refresh Telemetry
             </Button>
             {!isFreshSite && (
