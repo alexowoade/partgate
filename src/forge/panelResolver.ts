@@ -41,6 +41,7 @@ resolver.define('getGraphAudit', async ({ context }) => {
 resolver.define('saveClaim', async ({ payload, context }) => {
   const issueKey = String(context.extension.issue.key);
   const existing = await getPartClaim(issueKey);
+  const lotExpiryDate = String(payload.lotExpiryDate ?? '').trim() || undefined;
 
   const claim: PartClaim = {
     issueKey,
@@ -48,7 +49,9 @@ resolver.define('saveClaim', async ({ payload, context }) => {
     serialNumber: String(payload.serialNumber ?? ''),
     supplierId: String(payload.supplierId ?? ''),
     batchCode: String(payload.batchCode ?? ''),
-    installerAccountId: existing?.installerAccountId || String(context.accountId ?? 'unknown-installer'),
+    ...(lotExpiryDate ? { lotExpiryDate } : {}),
+    installerAccountId:
+      existing?.installerAccountId || String(context.accountId ?? 'unknown-installer'),
     approverAccountId: existing?.approverAccountId,
     evaluatedAt: new Date().toISOString(),
   };

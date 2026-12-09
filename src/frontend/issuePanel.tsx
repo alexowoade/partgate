@@ -20,6 +20,7 @@ const App = () => {
   const [serialNumber, setSerialNumber] = useState('');
   const [supplierId, setSupplierId] = useState('');
   const [batchCode, setBatchCode] = useState('');
+  const [lotExpiryDate, setLotExpiryDate] = useState('');
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [verifyMsg, setVerifyMsg] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -45,6 +46,7 @@ const App = () => {
     setSerialNumber(data?.claim?.serialNumber ?? '');
     setSupplierId(data?.claim?.supplierId ?? '');
     setBatchCode(data?.claim?.batchCode ?? '');
+    setLotExpiryDate(data?.claim?.lotExpiryDate ?? '');
     setLoading(false);
   };
 
@@ -56,7 +58,13 @@ const App = () => {
   const onSave = async () => {
     setBusy(true);
     setStatusMsg(null);
-    await invoke('saveClaim', { partNumber, serialNumber, supplierId, batchCode });
+    await invoke('saveClaim', {
+      partNumber,
+      serialNumber,
+      supplierId,
+      batchCode,
+      lotExpiryDate,
+    });
     setStatusMsg('Part claim saved and re-evaluated.');
     await refresh();
     await loadGraphAudit();
@@ -88,12 +96,18 @@ const App = () => {
 
   const allowed = state.evaluation?.allowed === true;
   const failures = state.evaluation?.failures ?? [];
+  const statusAppearance = allowed ? 'added' : 'removed';
+  const graphAppearance = graphAudit?.blockedRepairsCount > 0 ? 'warning' : 'information';
+  const sourceLabel =
+    graphAudit?.source === 'JIRA_JQL_FALLBACK'
+      ? 'Source: Jira JQL Fallback'
+      : 'Source: Teamwork Graph Live';
 
   return (
     <Stack space="space.200">
       <Box>
         <Heading as="h3">PartGate Compliance Status</Heading>
-        <Badge appearance={allowed ? 'added' : 'removed'}>
+        <Badge appearance={statusAppearance}>
           {allowed ? 'READY TO CLOSE' : 'CLOSE BLOCKED'}
         </Badge>
       </Box>
@@ -119,7 +133,13 @@ const App = () => {
       {state.storedReceipt && (
         <SectionMessage title="Verified SHA-256 Receipt" appearance="success">
           <Stack space="space.100">
-            <Text>Hash: {state.storedReceipt.sha256}</Text>
+            <Text>Payload SHA-256: {state.storedReceipt.sha256}</Text>
+            {state.storedReceipt.sequenceNumber && (
+              <Text>
+                Ledger Chain #{state.storedReceipt.sequenceNumber} | Chain Hash:{' '}
+                {state.storedReceipt.chainHash}
+              </Text>
+            )}
             <Button appearance="subtle" onClick={onVerify}>
               Re-verify Receipt Hash
             </Button>
@@ -157,6 +177,13 @@ const App = () => {
           onChange={(e: any) => setBatchCode(e?.target?.value ?? '')}
         />
 
+        <Label labelFor="pg-lot-expiry">Lot Expiry Date (Optional, YYYY-MM-DD)</Label>
+        <Textfield
+          id="pg-lot-expiry"
+          value={lotExpiryDate}
+          onChange={(e: any) => setLotExpiryDate(e?.target?.value ?? '')}
+        />
+
         <Box>
           <Button appearance="primary" onClick={onSave} isDisabled={busy}>
             Save Part Claim
@@ -174,12 +201,13 @@ const App = () => {
 
       <SectionMessage
         title="Teamwork Graph Cross-Ticket Audit"
-        appearance={graphAudit?.blockedRepairsCount > 0 ? 'warning' : 'information'}
+        appearance={graphAppearance}
       >
         <Stack space="space.100">
           {graphLoading && <Text>Scanning Teamwork Graph...</Text>}
           {!graphLoading && graphAudit && (
             <>
+              <Badge appearance="primary">{sourceLabel}</Badge>
               <Text>
                 Graph work items scanned: {graphAudit.graphItemsScanned ?? 0} | Tracked repairs:{' '}
                 {graphAudit.trackedRepairsCount ?? 0} | Blocked:{' '}

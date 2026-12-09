@@ -2,7 +2,7 @@ modules:
   jira:workflowValidator:
     - key: partgate-close-validator
       name: PartGate Repair Close Validator
-      description: Hard-blocks a repair ticket from closing unless part serial, supplier status, second-person sign-off, and SHA-256 receipt pass deterministic checks.
+      description: Hard-blocks a repair ticket from closing unless part serial, supplier status, batch quarantine, lot expiry, second-person sign-off, and SHA-256 receipt pass deterministic checks.
       function: val-fn
 
   jira:issuePanel:
@@ -14,6 +14,15 @@ modules:
       title: PartGate Verification
       icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
 
+  jira:projectPage:
+    - key: partgate-fleet-command
+      resource: fleet-page-res
+      resolver:
+        function: fleet-fn
+      render: native
+      title: PartGate Fleet Command
+      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+
   jira:adminPage:
     - key: partgate-admin-page
       resource: admin-page-res
@@ -21,6 +30,13 @@ modules:
         function: admin-fn
       render: native
       title: PartGate Admin & Demo Seeder
+
+  trigger:
+    - key: partgate-issue-autowarn
+      function: trigger-fn
+      events:
+        - avi:jira:created:issue
+        - avi:jira:updated:issue
 
   rovo:agent:
     - key: partgate-investigator
@@ -59,7 +75,7 @@ modules:
       name: Check Part Gate
       function: act-check-fn
       actionVerb: GET
-      description: Runs deterministic duplicate-serial, supplier-flag, and second-person sign-off checks for a Jira repair issue.
+      description: Runs deterministic duplicate-serial, supplier-flag, batch-quarantine, lot-expiry, and second-person sign-off checks for a Jira repair issue.
       inputs:
         issueKey:
           title: Issue Key
@@ -145,8 +161,12 @@ modules:
       handler: forge/validator.run
     - key: panel-fn
       handler: forge/panelResolver.handler
+    - key: fleet-fn
+      handler: forge/fleetResolver.handler
     - key: admin-fn
       handler: forge/adminResolver.handler
+    - key: trigger-fn
+      handler: forge/issueTrigger.run
     - key: act-check-fn
       handler: forge/actions.checkPartGate
     - key: act-hist-fn
@@ -161,6 +181,8 @@ modules:
 resources:
   - key: issue-panel-res
     path: src/frontend/issuePanel.tsx
+  - key: fleet-page-res
+    path: src/frontend/fleetPage.tsx
   - key: admin-page-res
     path: src/frontend/adminPage.tsx
 

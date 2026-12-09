@@ -27,6 +27,7 @@ export interface AuditedGraphRepair {
 }
 
 export interface RepairGraphAudit {
+  source: 'TEAMWORK_GRAPH' | 'JIRA_JQL_FALLBACK';
   userAri: string;
   graphItemsScanned: number;
   trackedRepairsCount: number;
@@ -47,17 +48,26 @@ interface TwgEdge {
   };
 }
 
+interface TwgPage {
+  edges?: TwgEdge[];
+  pageInfo?: {
+    hasNextPage?: boolean;
+    endCursor?: string | null;
+  };
+}
+
 interface TwgResponse {
-  data?: Record<string, { edges?: TwgEdge[] } | null>;
+  data?: Record<string, TwgPage | null>;
   errors?: Array<{ message?: string }>;
 }
 
 const REPORTED_OP = 'partgate_reportedRepairs';
 const ASSIGNED_OP = 'partgate_assignedRepairs';
+const MAX_PAGES = 4;
 
 const REPORTED_QUERY = `
-query ${REPORTED_OP}($userId: ID!) {
-  atlassianUserReportedJiraWorkItems(userId: $userId, first: 25) {
+query ${REPORTED_OP}($userId: ID!, $after: String) {
+  atlassianUserReportedJiraWorkItems(userId: $userId, first: 25, after: $after) {
     edges {
       node {
         ... on JiraWorkItem {
@@ -71,13 +81,17 @@ query ${REPORTED_OP}($userId: ID!) {
         }
       }
     }
+    pageInfo {
+      hasNextPage
+      endCursor
+    }
   }
 }
 `;
 
 const ASSIGNED_QUERY = `
-query ${ASSIGNED_OP}($userId: ID!) {
-  atlassianUserAssignedJiraWorkItems(userId: $userId, first: 25) {
+query ${ASSIGNED_OP}($userId: ID!, $after: String) {
+  atlassianUserAssignedJiraWorkItems(userId: $userId, first: 25, after: $after) {
     edges {
       node {
         ... on JiraWorkItem {
@@ -90,6 +104,10 @@ query ${ASSIGNED_OP}($userId: ID!) {
           }
         }
       }
+    }
+    pageInfo {
+      hasNextPage
+      endCursor
     }
   }
 }
@@ -122,43 +140,93 @@ async function resolveCurrentAccountId(providedAccountId?: string): Promise<stri
   return me.accountId;
 }
 
-async function runCuratedQuery(
+async function runPaginatedCuratedQuery(
   query: string,
   operationName: string,
   fieldName: string,
   userAri: string
 ): Promise<{ edges: TwgEdge[]; errors: string[] }> {
-  try {
-    const response = await api
-      .asUser()
-      .requestTeamworkGraph(query, { userId: userAri }, operationName);
-    const rawText = await response.text();
-    let parsed: TwgResponse = {};
+  const allEdges: TwgEdge[] = [];
+  const allErrors: string[] = [];
+  let after: string | null = null;
+
+  for (let page = 0; page < MAX_PAGES; page++) {
     try {
-      parsed = JSON.parse(rawText) as TwgResponse;
-    } catch {
-      return {
-        edges: [],
-        errors: [`${fieldName}: HTTP ${response.status} non-JSON response: ${rawText.slice(0, 200)}`],
-      };
-    }
+      const variables: Record<string, unknown> = after
+        ? { userId: userAri, after }
+        : { userId: userAri };
 
-    const errors = (parsed.errors ?? []).map(
-      (e) => `${fieldName}: ${e.message ?? 'Unknown GraphQL error'}`
+      const response = await api
+        .asUser()
+        .requestTeamworkGraph(query, variables, operationName);
+      const rawText = await response.text();
+
+      let parsed: TwgResponse = {};
+      try {
+        parsed = JSON.parse(rawText) as TwgResponse;
+      } catch {
+        allErrors.push(
+          `${fieldName}: HTTP ${response.status} non-JSON response: ${rawText.slice(0, 160)}`
+        );
+        break;
+      }
+
+      const errors = (parsed.errors ?? []).map(
+        (e) => `${fieldName}: ${e.message ?? 'Unknown GraphQL error'}`
+      );
+      if (!response.ok && errors.length === 0) {
+        errors.push(`${fieldName}: HTTP ${response.status}`);
+      }
+      allErrors.push(...errors);
+
+      const pageData = parsed.data?.[fieldName];
+      const edges = pageData?.edges ?? [];
+      allEdges.push(...edges);
+
+      if (pageData?.pageInfo?.hasNextPage && pageData.pageInfo.endCursor) {
+        after = pageData.pageInfo.endCursor;
+      } else {
+        break;
+      }
+    } catch (err: unknown) {
+      if (isNeedsAuthError(err)) {
+        throw err;
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      allErrors.push(`${fieldName}: ${msg}`);
+      break;
+    }
+  }
+
+  return { edges: allEdges, errors: allErrors };
+}
+
+async function fetchJqlFallbackItems(): Promise<GraphWorkItem[]> {
+  try {
+    const res = await api.asUser().requestJira(
+      route`/rest/api/3/search/jql?jql=${'reporter = currentUser() OR assignee = currentUser() ORDER BY updated DESC'}&maxResults=50&fields=summary,status`,
+      { headers: { Accept: 'application/json' } }
     );
-    if (!response.ok && errors.length === 0) {
-      errors.push(`${fieldName}: HTTP ${response.status}`);
-    }
-
-    const edges = parsed.data?.[fieldName]?.edges ?? [];
-    return { edges, errors };
-  } catch (err: unknown) {
-    // Propagate Forge per-user OAuth consent errors so Jira/Rovo shows "Allow access"
-    if (isNeedsAuthError(err)) {
-      throw err;
-    }
-    const msg = err instanceof Error ? err.message : String(err);
-    return { edges: [], errors: [`${fieldName}: ${msg}`] };
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      issues?: Array<{
+        id?: string;
+        key?: string;
+        fields?: { summary?: string; status?: { name?: string } };
+      }>;
+    };
+    return (data.issues ?? [])
+      .filter((i) => Boolean(i.key))
+      .map((i) => ({
+        id: i.id ?? i.key!,
+        key: normalizeCode(i.key!),
+        summary: i.fields?.summary ?? '',
+        webUrl: '',
+        statusName: i.fields?.status?.name ?? 'Unknown',
+        relations: ['REPORTED'],
+      }));
+  } catch {
+    return [];
   }
 }
 
@@ -170,8 +238,8 @@ export async function auditUserRepairGraph(options?: {
   const userAri = `ari:cloud:identity::user/${accountId}`;
 
   const [reportedRes, assignedRes, gateContext] = await Promise.all([
-    runCuratedQuery(REPORTED_QUERY, REPORTED_OP, 'atlassianUserReportedJiraWorkItems', userAri),
-    runCuratedQuery(ASSIGNED_QUERY, ASSIGNED_OP, 'atlassianUserAssignedJiraWorkItems', userAri),
+    runPaginatedCuratedQuery(REPORTED_QUERY, REPORTED_OP, 'atlassianUserReportedJiraWorkItems', userAri),
+    runPaginatedCuratedQuery(ASSIGNED_QUERY, ASSIGNED_OP, 'atlassianUserAssignedJiraWorkItems', userAri),
     getGateContext(),
   ]);
 
@@ -203,6 +271,17 @@ export async function auditUserRepairGraph(options?: {
 
   ingest(reportedRes.edges, 'REPORTED');
   ingest(assignedRes.edges, 'ASSIGNED');
+
+  let source: 'TEAMWORK_GRAPH' | 'JIRA_JQL_FALLBACK' = 'TEAMWORK_GRAPH';
+  if (itemMap.size === 0 && graphErrors.length > 0) {
+    const fallbackItems = await fetchJqlFallbackItems();
+    if (fallbackItems.length > 0) {
+      source = 'JIRA_JQL_FALLBACK';
+      for (const item of fallbackItems) {
+        itemMap.set(item.key, item);
+      }
+    }
+  }
 
   const filterSupplier = options?.filterSupplierId
     ? normalizeCode(options.filterSupplierId)
@@ -253,6 +332,7 @@ export async function auditUserRepairGraph(options?: {
   }
 
   return {
+    source,
     userAri,
     graphItemsScanned: itemMap.size,
     trackedRepairsCount: trackedRepairs.length,

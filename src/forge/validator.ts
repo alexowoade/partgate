@@ -1,9 +1,9 @@
 import { evaluatePartGate, normalizeCode } from '../core/gate';
 import {
+  appendChainedReceipt,
   getGateContext,
   getPartClaim,
   recordSerialInLedger,
-  saveStoredReceipt,
 } from './storage';
 
 interface ValidatorEvent {
@@ -46,17 +46,17 @@ export async function run(event: ValidatorEvent) {
     };
   }
 
-  // Persist the tamper-evident receipt and lock the serial in the ledger
-  await Promise.all([
-    saveStoredReceipt(issueKey, evaluation.receipt),
-    recordSerialInLedger({
-      serialNumber: normalizeCode(claim.serialNumber),
-      partNumber: normalizeCode(claim.partNumber),
-      issueKey: normalizeCode(issueKey),
-      receiptHash: evaluation.receipt.sha256,
-      recordedAt: evaluation.receipt.payload.evaluatedAt,
-    }),
-  ]);
+  // Append to tamper-evident hash chain and lock serial + provenance in the ledger
+  const chained = await appendChainedReceipt(evaluation.receipt);
+  await recordSerialInLedger({
+    serialNumber: normalizeCode(claim.serialNumber),
+    partNumber: normalizeCode(claim.partNumber),
+    issueKey: normalizeCode(issueKey),
+    supplierId: normalizeCode(claim.supplierId),
+    batchCode: normalizeCode(claim.batchCode ?? 'N/A'),
+    receiptHash: chained.sha256,
+    recordedAt: chained.payload.evaluatedAt,
+  });
 
   return { result: true };
 }
