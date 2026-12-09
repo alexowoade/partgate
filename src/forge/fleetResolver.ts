@@ -9,6 +9,7 @@ import {
 } from '../core/receipt';
 import { computeRecallBlastRadius } from '../core/recall';
 import type { ChainedReceipt } from '../core/types';
+import { seedChampionshipDemo } from './seeder';
 import {
   getAllPartClaims,
   getGateContext,
@@ -75,6 +76,11 @@ resolver.define('getFleetDashboard', async ({ context }) => {
   };
 });
 
+resolver.define('seedDemoData', async ({ context }) => {
+  const projectKey = String(context?.extension?.project?.key ?? 'REP');
+  return seedChampionshipDemo(projectKey);
+});
+
 resolver.define('runRecallAnalysis', async ({ payload }) => {
   const targetType = payload?.targetType === 'SUPPLIER' ? 'SUPPLIER' : 'BATCH';
   const targetValue = normalizeCode(String(payload?.targetValue ?? ''));
@@ -84,7 +90,9 @@ resolver.define('runRecallAnalysis', async ({ payload }) => {
   const enforceQuarantine = Boolean(payload?.enforceQuarantine);
 
   if (!targetValue) {
-    return { error: 'Enter a Supplier ID (e.g., SUP-OEM-01) or Batch Code (e.g., BATCH-2026-Q4).' };
+    return {
+      error: 'Enter a Supplier ID (e.g., SUP-OEM-01) or Batch Code (e.g., BATCH-2026-Q4).',
+    };
   }
 
   if (enforceQuarantine) {
@@ -141,6 +149,76 @@ resolver.define('clearBatchQuarantine', async ({ payload }) => {
   return { cleared: true, batchCode };
 });
 
+resolver.define('broadcastRecallNotice', async ({ payload }) => {
+  const targetType = payload?.targetType === 'SUPPLIER' ? 'SUPPLIER' : 'BATCH';
+  const targetValue = normalizeCode(String(payload?.targetValue ?? ''));
+  const reason = String(payload?.reason ?? '').trim() || 'Active PartGate recall directive';
+
+  if (!targetValue) {
+    return { notifiedKeys: [], errors: ['targetValue is required.'] };
+  }
+
+  const [claims, serialLedger] = await Promise.all([
+    getAllPartClaims(),
+    getSerialLedger(),
+  ]);
+  const blast = computeRecallBlastRadius(
+    { type: targetType, value: targetValue, reason },
+    claims,
+    serialLedger
+  );
+
+  const openItems = blast.impactedItems
+    .filter((i) => i.state === 'OPEN_STAGED')
+    .slice(0, 10);
+
+  const notifiedKeys: string[] = [];
+  const errors: string[] = [];
+
+  for (const item of openItems) {
+    const res = await api
+      .asApp()
+      .requestJira(route`/rest/api/3/issue/${item.issueKey}/comment`, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          body: {
+            type: 'doc',
+            version: 1,
+            content: [
+              {
+                type: 'paragraph',
+                content: [
+                  {
+                    type: 'text',
+                    text: `PartGate Fleet Quarantine Notice (${targetType}: ${targetValue}): `,
+                    marks: [{ type: 'strong' }],
+                  },
+                  {
+                    type: 'text',
+                    text: `Halt installation of ${item.partNumber} (${item.serialNumber}). Reason: ${reason}. Closure is now hard-blocked until replacement stock from an approved, non-quarantined lot is logged.`,
+                  },
+                ],
+              },
+            ],
+          },
+        }),
+      });
+
+    if (res.ok) {
+      notifiedKeys.push(item.issueKey);
+    } else {
+      const detail = await res.text();
+      errors.push(`${item.issueKey}: HTTP ${res.status} ${detail.slice(0, 100)}`);
+    }
+  }
+
+  return { notifiedKeys, errors };
+});
+
 resolver.define('spawnRecallTickets', async ({ payload, context }) => {
   const projectKey = normalizeCode(
     String(payload?.projectKey ?? context?.extension?.project?.key ?? 'REP')
@@ -164,7 +242,6 @@ resolver.define('spawnRecallTickets', async ({ payload, context }) => {
     serialLedger
   );
 
-  // Prioritize closed in-service field recalls; if none closed yet, spawn for open impacted items (max 5)
   const targets =
     blast.closedFieldRecallsCount > 0
       ? blast.impactedItems.filter((i) => i.state === 'CLOSED_VERIFIED').slice(0, 5)
@@ -221,7 +298,25 @@ resolver.define('spawnRecallTickets', async ({ payload, context }) => {
 
     if (res.ok) {
       const created = (await res.json()) as { key?: string };
-      if (created.key) createdKeys.push(created.key);
+      if (created.key) {
+        createdKeys.push(created.key);
+        try {
+          await api.asApp().requestJira(route`/rest/api/3/issueLink`, {
+            method: 'POST',
+            headers: {
+              Accept: 'application/json',
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              type: { name: 'Relates' },
+              inwardIssue: { key: created.key },
+              outwardIssue: { key: item.issueKey },
+            }),
+          });
+        } catch {
+          // Non-fatal if site uses custom link types
+        }
+      }
     } else {
       const detail = await res.text();
       errors.push(`${item.issueKey}: HTTP ${res.status} ${detail.slice(0, 120)}`);
@@ -235,7 +330,6 @@ resolver.define('simulateTamperTest', async () => {
   let chain: ChainedReceipt[] = await getReceiptChain();
   let usedSyntheticSample = false;
 
-  // If no chained receipts exist yet, build an in-memory 2-link sample so the tamper test always runs cleanly
   if (chain.length === 0) {
     usedSyntheticSample = true;
     const r1 = generateReceipt({

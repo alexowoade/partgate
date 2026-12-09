@@ -3,8 +3,11 @@ import ForgeReconciler, {
   Badge,
   Box,
   Button,
+  DynamicTable,
   Heading,
+  Inline,
   Label,
+  Lozenge,
   SectionMessage,
   Stack,
   Text,
@@ -19,9 +22,10 @@ const FleetCommandApp = () => {
 
   const [targetType, setTargetType] = useState<'BATCH' | 'SUPPLIER'>('BATCH');
   const [targetValue, setTargetValue] = useState('BATCH-2026-Q4');
-  const [reason, setReason] = useState('Emergency recall directive — suspect seal batch');
+  const [reason, setReason] = useState('FAA/OEM Airworthiness Directive — suspected seal defect');
   const [blastResult, setBlastResult] = useState<any>(null);
   const [spawnResult, setSpawnResult] = useState<any>(null);
+  const [broadcastResult, setBroadcastResult] = useState<any>(null);
   const [tamperResult, setTamperResult] = useState<any>(null);
   const [auditPack, setAuditPack] = useState<any>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -37,10 +41,22 @@ const FleetCommandApp = () => {
     loadDashboard();
   }, []);
 
+  const onSeedDemo = async () => {
+    setBusy(true);
+    setStatusMsg(null);
+    const res: any = await invoke('seedDemoData');
+    setStatusMsg(
+      `Loaded Aviation MRO Demo Scenario for ${res.projectKey}: ${res.suppliersSeeded} suppliers, ${res.repairsSeeded.join(', ')}, Receipt #1 minted for ${res.receiptMintedFor}.`
+    );
+    await loadDashboard();
+    setBusy(false);
+  };
+
   const onRunRecall = async (enforceQuarantine: boolean) => {
     setBusy(true);
     setStatusMsg(null);
     setSpawnResult(null);
+    setBroadcastResult(null);
     const res: any = await invoke('runRecallAnalysis', {
       targetType,
       targetValue,
@@ -53,8 +69,8 @@ const FleetCommandApp = () => {
       setBlastResult(res);
       setStatusMsg(
         enforceQuarantine
-          ? `Quarantine enforced for ${targetType} ${targetValue} and blast radius calculated.`
-          : `Dry-run blast radius calculated for ${targetType} ${targetValue}.`
+          ? `Quarantine enforced for ${targetType} ${targetValue} — ${res.blastRadius.totalImpacted} repair(s) impacted.`
+          : `Dry-run blast radius computed for ${targetType} ${targetValue}.`
       );
       await loadDashboard();
     }
@@ -81,6 +97,17 @@ const FleetCommandApp = () => {
     setBusy(false);
   };
 
+  const onBroadcastNotice = async () => {
+    setBusy(true);
+    const res: any = await invoke('broadcastRecallNotice', {
+      targetType,
+      targetValue,
+      reason,
+    });
+    setBroadcastResult(res);
+    setBusy(false);
+  };
+
   const onSimulateTamper = async () => {
     setBusy(true);
     const res: any = await invoke('simulateTamperTest');
@@ -103,6 +130,7 @@ const FleetCommandApp = () => {
   const kpiAppearance = chainOk ? 'success' : 'error';
   const batchBtnAppearance = targetType === 'BATCH' ? 'primary' : 'default';
   const supplierBtnAppearance = targetType === 'SUPPLIER' ? 'primary' : 'default';
+  const isFreshSite = data.kpis.totalTrackedRepairs === 0 && data.suppliers.length === 0;
 
   const blast = blastResult?.blastRadius;
   const blastTitle = blast
@@ -110,6 +138,7 @@ const FleetCommandApp = () => {
     : 'Blast Radius';
   const blastAppearance = blast && blast.totalImpacted > 0 ? 'warning' : 'information';
   const spawnAppearance = spawnResult?.errors?.length > 0 ? 'warning' : 'success';
+  const broadcastAppearance = broadcastResult?.errors?.length > 0 ? 'warning' : 'success';
   const tamperAppearance =
     tamperResult?.before?.valid && !tamperResult?.after?.valid ? 'success' : 'warning';
 
@@ -120,7 +149,7 @@ const FleetCommandApp = () => {
 
   const selectSupplierTarget = () => {
     setTargetType('SUPPLIER');
-    setTargetValue('SUP-OEM-01');
+    setTargetValue('SUP-BAD-99');
   };
 
   const handleTargetValueChange = (e: any) => setTargetValue(e?.target?.value ?? '');
@@ -128,57 +157,201 @@ const FleetCommandApp = () => {
   const handlePreviewRecall = () => onRunRecall(false);
   const handleEnforceRecall = () => onRunRecall(true);
 
+  const blastHead = {
+    cells: [
+      { key: 'issue', content: 'Issue' },
+      { key: 'severity', content: 'Severity' },
+      { key: 'part', content: 'Part / Serial' },
+      { key: 'supplier', content: 'Supplier / Batch' },
+      { key: 'state', content: 'State' },
+    ],
+  };
+
+  const blastRows = (blast?.impactedItems ?? []).map((item: any) => {
+    const sevAppearance =
+      item.severity === 'CRITICAL_FIELD_RECALL' ? 'removed' : 'moved';
+    return {
+      key: item.issueKey,
+      cells: [
+        { key: 'issue', content: item.issueKey },
+        {
+          key: 'severity',
+          content: (
+            <Lozenge appearance={sevAppearance} isBold>
+              {item.severity}
+            </Lozenge>
+          ),
+        },
+        { key: 'part', content: `${item.partNumber} / ${item.serialNumber}` },
+        { key: 'supplier', content: `${item.supplierId} / ${item.batchCode}` },
+        { key: 'state', content: item.state },
+      ],
+    };
+  });
+
+  const repairsHead = {
+    cells: [
+      { key: 'status', content: 'Gate' },
+      { key: 'issue', content: 'Issue' },
+      { key: 'part', content: 'Part / Serial' },
+      { key: 'supplier', content: 'Supplier / Batch' },
+      { key: 'expiry', content: 'Lot Expiry' },
+      { key: 'blockers', content: 'Deterministic Blockers' },
+    ],
+  };
+
+  const repairsRows = (data.repairs ?? []).map((r: any) => {
+    const lozengeAppearance = r.allowed ? 'success' : 'removed';
+    return {
+      key: r.issueKey,
+      cells: [
+        {
+          key: 'status',
+          content: (
+            <Lozenge appearance={lozengeAppearance} isBold>
+              {r.allowed ? 'PASS' : 'BLOCKED'}
+            </Lozenge>
+          ),
+        },
+        { key: 'issue', content: r.issueKey },
+        { key: 'part', content: `${r.partNumber} / ${r.serialNumber}` },
+        { key: 'supplier', content: `${r.supplierId} / ${r.batchCode}` },
+        { key: 'expiry', content: r.lotExpiryDate || '—' },
+        {
+          key: 'blockers',
+          content: r.allowed ? 'Verified / Clear' : r.failureCodes.join(', '),
+        },
+      ],
+    };
+  });
+
+  const batchesHead = {
+    cells: [
+      { key: 'status', content: 'Status' },
+      { key: 'batch', content: 'Batch Code' },
+      { key: 'reason', content: 'Directive / Reason' },
+      { key: 'action', content: 'Action' },
+    ],
+  };
+
+  const batchesRows = (data.batches ?? []).map((b: any) => {
+    const statusApp = b.status === 'QUARANTINED' ? 'removed' : 'success';
+    return {
+      key: b.batchCode,
+      cells: [
+        {
+          key: 'status',
+          content: (
+            <Lozenge appearance={statusApp} isBold>
+              {b.status}
+            </Lozenge>
+          ),
+        },
+        { key: 'batch', content: b.batchCode },
+        { key: 'reason', content: b.reason },
+        {
+          key: 'action',
+          content:
+            b.status === 'QUARANTINED' ? (
+              <Button
+                appearance="subtle"
+                onClick={() => onClearBatch(b.batchCode)}
+                isDisabled={busy}
+              >
+                Clear Quarantine
+              </Button>
+            ) : (
+              '—'
+            ),
+        },
+      ],
+    };
+  });
+
   return (
     <Stack space="space.300">
-      <Box>
+      <Stack space="space.100">
         <Heading as="h2">PartGate Fleet Command — Project {data.projectKey}</Heading>
         <Text>
-          Closed-loop repair compliance, recall blast-radius quarantine, and cryptographic receipt
-          chain verification (100% Runs on Atlassian).
+          Closed-loop repair provenance, recall blast-radius quarantine, and tamper-evident SHA-256
+          receipt ledger (100% Runs on Atlassian — zero external egress).
         </Text>
-      </Box>
+        <Inline space="space.100" shouldWrap>
+          <Lozenge appearance={chainOk ? 'success' : 'removed'} isBold>
+            {chainOk ? 'HASH CHAIN INTACT' : 'CHAIN TAMPER DETECTED'}
+          </Lozenge>
+          <Badge appearance="primary">Tracked Repairs: {data.kpis.totalTrackedRepairs}</Badge>
+          <Badge appearance="added">Verified Ledger: {data.kpis.verifiedLedgerCount}</Badge>
+          <Badge appearance={data.kpis.activeBlockedCount > 0 ? 'removed' : 'added'}>
+            Blocked: {data.kpis.activeBlockedCount}
+          </Badge>
+          <Badge appearance={data.kpis.quarantinedBatchesCount > 0 ? 'important' : 'default'}>
+            Quarantined Batches: {data.kpis.quarantinedBatchesCount}
+          </Badge>
+          <Badge appearance={data.kpis.quarantinedSuppliersCount > 0 ? 'important' : 'default'}>
+            Flagged Suppliers: {data.kpis.quarantinedSuppliersCount}
+          </Badge>
+        </Inline>
+      </Stack>
+
+      {isFreshSite && (
+        <SectionMessage
+          appearance="discovery"
+          title="Fresh Site Detected — Load Guided Aviation MRO Demo Scenario"
+        >
+          <Stack space="space.100">
+            <Text>
+              Populate approved/flagged suppliers, a verified Receipt #1 on {data.projectKey}-1, a
+              duplicate serial ({data.projectKey}-2), a flagged/expired lot ({data.projectKey}-3),
+              and a clean open repair on BATCH-2026-Q4 ({data.projectKey}-4) in one click.
+            </Text>
+            <Box>
+              <Button appearance="primary" onClick={onSeedDemo} isDisabled={busy}>
+                Load Aviation MRO Demo Scenario
+              </Button>
+            </Box>
+          </Stack>
+        </SectionMessage>
+      )}
 
       {statusMsg && (
-        <SectionMessage appearance="information" title="Fleet Update">
+        <SectionMessage appearance="information" title="Fleet Command Update">
           <Text>{statusMsg}</Text>
         </SectionMessage>
       )}
 
       <SectionMessage
         appearance={kpiAppearance}
-        title="Live Compliance KPIs & Hash Chain Integrity"
+        title="Cryptographic Ledger Telemetry"
       >
         <Stack space="space.100">
           <Text>
-            Tracked Repairs: {data.kpis.totalTrackedRepairs} | Verified Serials in Ledger:{' '}
-            {data.kpis.verifiedLedgerCount} | Active Blocked Repairs: {data.kpis.activeBlockedCount}
+            Sharded Hash Chain Length: {data.chainVerification.length} | Head Hash:{' '}
+            {data.chainVerification.headChainHash}
           </Text>
-          <Text>
-            Flagged Suppliers: {data.kpis.quarantinedSuppliersCount} | Quarantined Batches:{' '}
-            {data.kpis.quarantinedBatchesCount}
-          </Text>
-          <Text>
-            Receipt Hash Chain: {chainOk ? 'VALID' : 'BROKEN'} ({data.chainVerification.length}{' '}
-            chained receipts) | Head: {data.chainVerification.headChainHash}
-          </Text>
-          <Box>
+          <Inline space="space.100">
             <Button appearance="subtle" isDisabled={busy} onClick={loadDashboard}>
-              Refresh Fleet Telemetry
+              Refresh Telemetry
             </Button>
-          </Box>
+            {!isFreshSite && (
+              <Button appearance="subtle" isDisabled={busy} onClick={onSeedDemo}>
+                Re-Seed Aviation MRO Demo
+              </Button>
+            )}
+          </Inline>
         </Stack>
       </SectionMessage>
 
       <Stack space="space.150">
         <Heading as="h3">1. Batch & Supplier Recall Blast-Radius Engine</Heading>
-        <Box>
+        <Inline space="space.100">
           <Button
             appearance={batchBtnAppearance}
             onClick={selectBatchTarget}
             isDisabled={busy}
           >
             Target: BATCH
-          </Button>{' '}
+          </Button>
           <Button
             appearance={supplierBtnAppearance}
             onClick={selectSupplierTarget}
@@ -186,12 +359,12 @@ const FleetCommandApp = () => {
           >
             Target: SUPPLIER
           </Button>
-        </Box>
+        </Inline>
 
         <Label labelFor="fc-target-value">
           {targetType === 'BATCH'
             ? 'Batch Code (e.g., BATCH-2026-Q4)'
-            : 'Supplier ID (e.g., SUP-OEM-01)'}
+            : 'Supplier ID (e.g., SUP-BAD-99)'}
         </Label>
         <Textfield
           id="fc-target-value"
@@ -206,36 +379,46 @@ const FleetCommandApp = () => {
           onChange={handleReasonChange}
         />
 
-        <Box>
+        <Inline space="space.100">
           <Button appearance="default" onClick={handlePreviewRecall} isDisabled={busy}>
             Preview Blast Radius
-          </Button>{' '}
+          </Button>
           <Button appearance="danger" onClick={handleEnforceRecall} isDisabled={busy}>
             Quarantine & Block Fleet
           </Button>
-        </Box>
+        </Inline>
       </Stack>
 
       {blast && (
         <SectionMessage appearance={blastAppearance} title={blastTitle}>
-          <Stack space="space.100">
-            <Text>
-              Total Impacted: {blast.totalImpacted} | Closed Field Recalls:{' '}
-              {blast.closedFieldRecallsCount} | Open Blocked Repairs:{' '}
-              {blast.openBlockedRepairsCount}
-            </Text>
-            {blast.impactedItems.map((item: any) => (
-              <Text key={item.issueKey}>
-                [{item.severity}] {item.issueKey} — {item.partNumber} / {item.serialNumber} /{' '}
-                {item.supplierId} / {item.batchCode} ({item.state})
-              </Text>
-            ))}
+          <Stack space="space.150">
+            <Inline space="space.100" shouldWrap>
+              <Badge appearance="important">Total Impacted: {blast.totalImpacted}</Badge>
+              <Lozenge appearance="removed" isBold>
+                Critical Field Recalls: {blast.closedFieldRecallsCount}
+              </Lozenge>
+              <Lozenge appearance="moved" isBold>
+                Open Blocked Repairs: {blast.openBlockedRepairsCount}
+              </Lozenge>
+            </Inline>
+
+            <DynamicTable
+              head={blastHead}
+              rows={blastRows}
+              emptyView={<Text>No repairs match this recall target.</Text>}
+            />
+
             {blast.totalImpacted > 0 && (
-              <Box>
+              <Inline space="space.100" shouldWrap>
                 <Button appearance="primary" isDisabled={busy} onClick={onSpawnTickets}>
-                  Auto-Spawn Jira Recall Tickets
+                  Auto-Spawn Linked Recall Tickets
                 </Button>
-              </Box>
+                {blast.openBlockedRepairsCount > 0 && (
+                  <Button appearance="warning" isDisabled={busy} onClick={onBroadcastNotice}>
+                    Broadcast Warning to Open Tickets
+                  </Button>
+                )}
+              </Inline>
             )}
           </Stack>
         </SectionMessage>
@@ -248,7 +431,7 @@ const FleetCommandApp = () => {
         >
           <Stack space="space.100">
             <Text>
-              Created:{' '}
+              Created & Linked:{' '}
               {spawnResult.createdKeys?.length > 0 ? spawnResult.createdKeys.join(', ') : 'None'}
             </Text>
             {spawnResult.errors?.length > 0 && (
@@ -258,38 +441,42 @@ const FleetCommandApp = () => {
         </SectionMessage>
       )}
 
+      {broadcastResult && (
+        <SectionMessage
+          appearance={broadcastAppearance}
+          title="Fleet Quarantine Notice Broadcast"
+        >
+          <Stack space="space.100">
+            <Text>
+              Posted warning comment to:{' '}
+              {broadcastResult.notifiedKeys?.length > 0
+                ? broadcastResult.notifiedKeys.join(', ')
+                : 'No open impacted tickets'}
+            </Text>
+            {broadcastResult.errors?.length > 0 && (
+              <Text>Errors: {broadcastResult.errors.join(' | ')}</Text>
+            )}
+          </Stack>
+        </SectionMessage>
+      )}
+
       {data.batches?.length > 0 && (
         <Stack space="space.100">
-          <Heading as="h3">Active Batch Quarantine Registry</Heading>
-          {data.batches.map((b: any) => (
-            <Box key={b.batchCode}>
-              <Text>
-                {b.batchCode} — [{b.status}] {b.reason}
-              </Text>
-              {b.status === 'QUARANTINED' && (
-                <Button
-                  appearance="subtle"
-                  onClick={() => onClearBatch(b.batchCode)}
-                  isDisabled={busy}
-                >
-                  Clear Quarantine ({b.batchCode})
-                </Button>
-              )}
-            </Box>
-          ))}
+          <Heading as="h3">2. Active Batch Quarantine Registry</Heading>
+          <DynamicTable head={batchesHead} rows={batchesRows} />
         </Stack>
       )}
 
       <Stack space="space.150">
-        <Heading as="h3">2. Tamper-Evident Ledger Verification & Auditor Export</Heading>
-        <Box>
+        <Heading as="h3">3. Tamper-Evident Ledger Verification & Auditor Export</Heading>
+        <Inline space="space.100">
           <Button appearance="default" isDisabled={busy} onClick={onSimulateTamper}>
-            Run Live Tamper-Detection Test
-          </Button>{' '}
+            Run Live Tamper-Detection Drill
+          </Button>
           <Button appearance="primary" isDisabled={busy} onClick={onExportPack}>
             Generate Offline Audit Evidence Pack (JSON)
           </Button>
-        </Box>
+        </Inline>
 
         {tamperResult && (
           <SectionMessage
@@ -297,20 +484,23 @@ const FleetCommandApp = () => {
             title="Cryptographic Tamper-Detection Proof"
           >
             <Stack space="space.100">
+              <Inline space="space.100">
+                <Lozenge appearance="success" isBold>
+                  BEFORE: {tamperResult.before.valid ? 'VALID' : 'INVALID'}
+                </Lozenge>
+                <Lozenge appearance="removed" isBold>
+                  AFTER: {tamperResult.after.valid ? 'VALID' : 'TAMPER DETECTED'}
+                </Lozenge>
+              </Inline>
               <Text>
                 Mode:{' '}
                 {tamperResult.usedSyntheticSample
                   ? 'In-Memory Sample Chain (2 links)'
-                  : 'Live Production Chain'}
+                  : 'Live Sharded Production Chain'}
               </Text>
               <Text>Mutation Tested: {tamperResult.mutationDescription}</Text>
               <Text>
-                Before Tamper: {tamperResult.before.valid ? 'VALID' : 'INVALID'} (Head:{' '}
-                {tamperResult.before.headChainHash})
-              </Text>
-              <Text>
-                After Tamper: {tamperResult.after.valid ? 'VALID' : 'TAMPER DETECTED'} (Broken at
-                Sequence #{tamperResult.after.brokenAtSequence})
+                Broken at Sequence #{tamperResult.after.brokenAtSequence} | Live KVS Untouched
               </Text>
               {tamperResult.after.errors?.map((e: string, idx: number) => (
                 <Text key={String(idx)}>{e}</Text>
@@ -327,8 +517,8 @@ const FleetCommandApp = () => {
             <Stack space="space.100">
               <Text>
                 Receipts: {auditPack.receiptsCount} | Chain Status:{' '}
-                {auditPack.valid ? 'VALID' : 'BROKEN'} | Verify offline with: node
-                scripts/verify-pack.mjs audit-pack.json
+                {auditPack.valid ? 'VALID' : 'BROKEN'} | Offline CLI: node scripts/verify-pack.mjs
+                audit-pack.json
               </Text>
               <Text>{auditPack.json}</Text>
             </Stack>
@@ -337,26 +527,17 @@ const FleetCommandApp = () => {
       </Stack>
 
       <Stack space="space.100">
-        <Heading as="h3">3. Fleet Repair Register ({data.repairs.length})</Heading>
-        {data.repairs.length === 0 && (
-          <Text>No repairs indexed yet. Seed demo data or save a claim on any repair ticket.</Text>
-        )}
-        {data.repairs.map((r: any) => {
-          const badgeAppearance = r.allowed ? 'added' : 'removed';
-          return (
-            <Box key={r.issueKey}>
-              <Badge appearance={badgeAppearance}>
-                {r.allowed ? 'PASS' : 'BLOCKED'}
-              </Badge>{' '}
-              <Text>
-                {r.issueKey} — {r.partNumber} | {r.serialNumber} | {r.supplierId} | Batch:{' '}
-                {r.batchCode}
-                {r.lotExpiryDate ? ` | Exp: ${r.lotExpiryDate}` : ''}
-                {!r.allowed ? ` | Blockers: ${r.failureCodes.join(', ')}` : ''}
-              </Text>
-            </Box>
-          );
-        })}
+        <Heading as="h3">4. Fleet Repair Register ({data.repairs.length})</Heading>
+        <DynamicTable
+          head={repairsHead}
+          rows={repairsRows}
+          emptyView={
+            <Text>
+              No repairs indexed yet. Click Load Aviation MRO Demo Scenario above or log a claim on
+              any Jira repair ticket.
+            </Text>
+          }
+        />
       </Stack>
     </Stack>
   );

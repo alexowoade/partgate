@@ -3,8 +3,11 @@ import ForgeReconciler, {
   Badge,
   Box,
   Button,
+  DynamicTable,
   Heading,
+  Inline,
   Label,
+  Lozenge,
   SectionMessage,
   Stack,
   Text,
@@ -96,21 +99,50 @@ const App = () => {
 
   const allowed = state.evaluation?.allowed === true;
   const failures = state.evaluation?.failures ?? [];
-  const statusAppearance = allowed ? 'added' : 'removed';
+  const statusLozenge = allowed ? 'success' : 'removed';
   const graphAppearance = graphAudit?.blockedRepairsCount > 0 ? 'warning' : 'information';
   const sourceLabel =
     graphAudit?.source === 'JIRA_JQL_FALLBACK'
       ? 'Source: Jira JQL Fallback'
       : 'Source: Teamwork Graph Live';
 
+  const graphHead = {
+    cells: [
+      { key: 'issue', content: 'Issue' },
+      { key: 'part', content: 'Part / Serial' },
+      { key: 'supplier', content: 'Supplier' },
+      { key: 'gate', content: 'Gate' },
+    ],
+  };
+
+  const graphRows = (graphAudit?.trackedRepairs ?? []).map((r: any) => {
+    const rowApp = r.allowed ? 'success' : 'removed';
+    return {
+      key: r.issueKey,
+      cells: [
+        { key: 'issue', content: `${r.issueKey} (${r.statusName})` },
+        { key: 'part', content: `${r.partNumber} / ${r.serialNumber}` },
+        { key: 'supplier', content: r.supplierId },
+        {
+          key: 'gate',
+          content: (
+            <Lozenge appearance={rowApp} isBold>
+              {r.allowed ? 'PASS' : r.failureCodes.join(', ')}
+            </Lozenge>
+          ),
+        },
+      ],
+    };
+  });
+
   return (
     <Stack space="space.200">
-      <Box>
+      <Inline space="space.100" alignBlock="center">
         <Heading as="h3">PartGate Compliance Status</Heading>
-        <Badge appearance={statusAppearance}>
+        <Lozenge appearance={statusLozenge} isBold>
           {allowed ? 'READY TO CLOSE' : 'CLOSE BLOCKED'}
-        </Badge>
-      </Box>
+        </Lozenge>
+      </Inline>
 
       {statusMsg && (
         <SectionMessage title="Update" appearance="information">
@@ -131,7 +163,7 @@ const App = () => {
       )}
 
       {state.storedReceipt && (
-        <SectionMessage title="Verified SHA-256 Receipt" appearance="success">
+        <SectionMessage title="Verified SHA-256 Receipt & Witness" appearance="success">
           <Stack space="space.100">
             <Text>Payload SHA-256: {state.storedReceipt.sha256}</Text>
             {state.storedReceipt.sequenceNumber && (
@@ -140,9 +172,11 @@ const App = () => {
                 {state.storedReceipt.chainHash}
               </Text>
             )}
-            <Button appearance="subtle" onClick={onVerify}>
-              Re-verify Receipt Hash
-            </Button>
+            <Box>
+              <Button appearance="subtle" onClick={onVerify}>
+                Re-verify Receipt Hash
+              </Button>
+            </Box>
             {verifyMsg && <Text>{verifyMsg}</Text>}
           </Stack>
         </SectionMessage>
@@ -184,20 +218,17 @@ const App = () => {
           onChange={(e: any) => setLotExpiryDate(e?.target?.value ?? '')}
         />
 
-        <Box>
+        <Inline space="space.100">
           <Button appearance="primary" onClick={onSave} isDisabled={busy}>
             Save Part Claim
           </Button>
-        </Box>
+          {state.claim && (
+            <Button appearance="default" onClick={onSignOff} isDisabled={busy}>
+              Sign Off as 2nd-Person Approver
+            </Button>
+          )}
+        </Inline>
       </Stack>
-
-      {state.claim && (
-        <Box>
-          <Button appearance="default" onClick={onSignOff} isDisabled={busy}>
-            Sign Off as 2nd-Person Approver
-          </Button>
-        </Box>
-      )}
 
       <SectionMessage
         title="Teamwork Graph Cross-Ticket Audit"
@@ -207,12 +238,16 @@ const App = () => {
           {graphLoading && <Text>Scanning Teamwork Graph...</Text>}
           {!graphLoading && graphAudit && (
             <>
-              <Badge appearance="primary">{sourceLabel}</Badge>
-              <Text>
-                Graph work items scanned: {graphAudit.graphItemsScanned ?? 0} | Tracked repairs:{' '}
-                {graphAudit.trackedRepairsCount ?? 0} | Blocked:{' '}
-                {graphAudit.blockedRepairsCount ?? 0}
-              </Text>
+              <Inline space="space.100" shouldWrap>
+                <Lozenge appearance="inprogress" isBold>
+                  {sourceLabel}
+                </Lozenge>
+                <Badge appearance="default">Scanned: {graphAudit.graphItemsScanned ?? 0}</Badge>
+                <Badge appearance="primary">Tracked: {graphAudit.trackedRepairsCount ?? 0}</Badge>
+                <Badge appearance={graphAudit.blockedRepairsCount > 0 ? 'removed' : 'added'}>
+                  Blocked: {graphAudit.blockedRepairsCount ?? 0}
+                </Badge>
+              </Inline>
               {graphAudit.duplicateSerialIssues?.length > 0 && (
                 <Text>
                   Duplicate serial exposure: {graphAudit.duplicateSerialIssues.join(', ')}
@@ -223,12 +258,11 @@ const App = () => {
                   Flagged supplier exposure: {graphAudit.flaggedSupplierIssues.join(', ')}
                 </Text>
               )}
-              {graphAudit.trackedRepairs?.map((r: any) => (
-                <Text key={r.issueKey}>
-                  {r.issueKey} ({r.statusName}) — {r.partNumber} / {r.serialNumber} / {r.supplierId}:{' '}
-                  {r.allowed ? 'PASS' : r.failureCodes.join(', ')}
-                </Text>
-              ))}
+              <DynamicTable
+                head={graphHead}
+                rows={graphRows}
+                emptyView={<Text>No tracked PartGate repairs found in graph scan.</Text>}
+              />
               {graphAudit.graphErrors?.length > 0 && (
                 <Text>Graph note: {graphAudit.graphErrors.join(' | ')}</Text>
               )}

@@ -1,6 +1,6 @@
 import { kvs } from '@forge/kvs';
 import { normalizeCode, type GateContext } from '../core/gate';
-import { appendToReceiptChain } from '../core/receipt';
+import { appendToReceiptChain, GENESIS_HASH } from '../core/receipt';
 import type {
   BatchQuarantineRecord,
   ChainedReceipt,
@@ -11,14 +11,24 @@ import type {
 } from '../core/types';
 
 const SUPPLIERS_KEY = 'partgate:suppliers';
-const LEDGER_KEY = 'partgate:ledger';
+const LEGACY_LEDGER_KEY = 'partgate:ledger';
+const SERIAL_INDEX_KEY = 'partgate:serial-index';
 const BATCHES_KEY = 'partgate:batches';
 const CLAIM_INDEX_KEY = 'partgate:claim-index';
-const RECEIPT_CHAIN_KEY = 'partgate:receipt-chain';
+const LEGACY_CHAIN_KEY = 'partgate:receipt-chain';
+const CHAIN_HEAD_KEY = 'partgate:chain:head';
 
+const serialItemKey = (sn: string) => `partgate:serial:${normalizeCode(sn)}`;
+const chainItemKey = (seq: number) => `partgate:chain:item:${seq}`;
 const claimKey = (issueKey: string) => `partgate:claim:${normalizeCode(issueKey)}`;
 const receiptKey = (issueKey: string) => `partgate:receipt:${normalizeCode(issueKey)}`;
 const autoWarnKey = (issueKey: string) => `partgate:autowarn:${normalizeCode(issueKey)}`;
+const witnessKey = (issueKey: string) => `partgate:witness:${normalizeCode(issueKey)}`;
+
+interface ChainHeadMeta {
+  length: number;
+  headHash: string;
+}
 
 export async function getSuppliers(): Promise<Record<string, SupplierRecord>> {
   return (await kvs.get<Record<string, SupplierRecord>>(SUPPLIERS_KEY)) ?? {};
@@ -48,21 +58,49 @@ export async function setBatchQuarantine(
   return batches;
 }
 
+/**
+ * Sharded serial ledger reader: merges any legacy monolithic ledger entries with
+ * per-serial keys (`partgate:serial:<SN>`) so upgrades never lose data and scale past 240 KiB.
+ */
 export async function getSerialLedger(): Promise<Record<string, SerialLedgerEntry>> {
-  return (await kvs.get<Record<string, SerialLedgerEntry>>(LEDGER_KEY)) ?? {};
+  const [legacy, index] = await Promise.all([
+    kvs.get<Record<string, SerialLedgerEntry>>(LEGACY_LEDGER_KEY),
+    kvs.get<string[]>(SERIAL_INDEX_KEY),
+  ]);
+
+  const merged: Record<string, SerialLedgerEntry> = { ...(legacy ?? {}) };
+  const keys = index ?? [];
+  if (keys.length > 0) {
+    const entries = await Promise.all(
+      keys.map((sn) => kvs.get<SerialLedgerEntry>(serialItemKey(sn)))
+    );
+    for (const entry of entries) {
+      if (entry?.serialNumber) {
+        merged[normalizeCode(entry.serialNumber)] = entry;
+      }
+    }
+  }
+  return merged;
 }
 
 export async function recordSerialInLedger(entry: SerialLedgerEntry): Promise<void> {
-  const ledger = await getSerialLedger();
-  ledger[normalizeCode(entry.serialNumber)] = {
+  const sn = normalizeCode(entry.serialNumber);
+  const normalizedEntry: SerialLedgerEntry = {
     ...entry,
-    serialNumber: normalizeCode(entry.serialNumber),
+    serialNumber: sn,
     partNumber: normalizeCode(entry.partNumber),
     issueKey: normalizeCode(entry.issueKey),
     ...(entry.supplierId ? { supplierId: normalizeCode(entry.supplierId) } : {}),
     ...(entry.batchCode ? { batchCode: normalizeCode(entry.batchCode) } : {}),
   };
-  await kvs.set(LEDGER_KEY, ledger);
+
+  const existingIndex = (await kvs.get<string[]>(SERIAL_INDEX_KEY)) ?? [];
+  const nextIndex = existingIndex.includes(sn) ? existingIndex : [...existingIndex, sn];
+
+  await Promise.all([
+    kvs.set(serialItemKey(sn), normalizedEntry),
+    kvs.set(SERIAL_INDEX_KEY, nextIndex),
+  ]);
 }
 
 export async function getGateContext(): Promise<GateContext> {
@@ -117,12 +155,31 @@ export async function saveStoredReceipt(
   await kvs.set(receiptKey(issueKey), receipt);
 }
 
+/**
+ * Sharded receipt chain reader: reads `partgate:chain:item:1..N` using `partgate:chain:head`,
+ * falling back cleanly to any pre-v3.1 monolithic `partgate:receipt-chain` array.
+ */
 export async function getReceiptChain(): Promise<ChainedReceipt[]> {
-  return (await kvs.get<ChainedReceipt[]>(RECEIPT_CHAIN_KEY)) ?? [];
+  const head = await kvs.get<ChainHeadMeta>(CHAIN_HEAD_KEY);
+  if (head && head.length > 0) {
+    const seqs = Array.from({ length: head.length }, (_, idx) => idx + 1);
+    const items = await Promise.all(
+      seqs.map((seq) => kvs.get<ChainedReceipt>(chainItemKey(seq)))
+    );
+    return items.filter((item): item is ChainedReceipt => Boolean(item));
+  }
+  return (await kvs.get<ChainedReceipt[]>(LEGACY_CHAIN_KEY)) ?? [];
 }
 
 export async function saveReceiptChain(chain: ChainedReceipt[]): Promise<void> {
-  await kvs.set(RECEIPT_CHAIN_KEY, chain);
+  const head: ChainHeadMeta = {
+    length: chain.length,
+    headHash: chain.length > 0 ? chain[chain.length - 1].chainHash : GENESIS_HASH,
+  };
+  await Promise.all([
+    ...chain.map((entry) => kvs.set(chainItemKey(entry.sequenceNumber), entry)),
+    kvs.set(CHAIN_HEAD_KEY, head),
+  ]);
 }
 
 export async function appendChainedReceipt(
@@ -130,9 +187,23 @@ export async function appendChainedReceipt(
 ): Promise<ChainedReceipt> {
   const existingChain = await getReceiptChain();
   const { chain, entry, appended } = appendToReceiptChain(existingChain, receipt);
+
   if (appended) {
-    await saveReceiptChain(chain);
+    const head = await kvs.get<ChainHeadMeta>(CHAIN_HEAD_KEY);
+    if (!head && existingChain.length > 0) {
+      // One-time migration of legacy chain links into sharded keys
+      await saveReceiptChain(chain);
+    } else {
+      await Promise.all([
+        kvs.set(chainItemKey(entry.sequenceNumber), entry),
+        kvs.set(CHAIN_HEAD_KEY, {
+          length: chain.length,
+          headHash: entry.chainHash,
+        } as ChainHeadMeta),
+      ]);
+    }
   }
+
   await saveStoredReceipt(receipt.payload.issueKey, entry);
   return entry;
 }
@@ -143,4 +214,12 @@ export async function getLastAutoWarnHash(issueKey: string): Promise<string | nu
 
 export async function saveLastAutoWarnHash(issueKey: string, hash: string): Promise<void> {
   await kvs.set(autoWarnKey(issueKey), hash);
+}
+
+export async function getWitnessCommentHash(issueKey: string): Promise<string | null> {
+  return (await kvs.get<string>(witnessKey(issueKey))) ?? null;
+}
+
+export async function saveWitnessCommentHash(issueKey: string, hash: string): Promise<void> {
+  await kvs.set(witnessKey(issueKey), hash);
 }

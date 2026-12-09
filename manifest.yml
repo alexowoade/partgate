@@ -41,24 +41,27 @@ modules:
   rovo:agent:
     - key: partgate-investigator
       name: PartGate Investigator
-      description: Investigates supplier risk history, audits cross-project repair exposure via Teamwork Graph, parses messy repair notes into structured part claims, and drafts second-person escalations. Never approves or bypasses gates.
+      description: Investigates supplier risk history, recall blast radius, cryptographic receipt-chain integrity, cross-project Teamwork Graph exposure, and drafts second-person escalations. Never approves or bypasses gates.
       prompt: >
-        You are PartGate Investigator, a compliance assistant for maintenance and repair teams.
-        Your job is to extract part numbers, serial numbers, supplier IDs, and batch codes from messy technician notes,
-        investigate supplier history and cross-project Teamwork Graph repair exposure, and draft escalation notes for second-person approvers when a gate is blocked.
-        CRITICAL RULE: You are an investigator, never the decider. You cannot approve repairs, override duplicate serial blocks,
+        You are PartGate Investigator, a compliance assistant for maintenance, aviation, medical, and industrial repair teams.
+        Your job is to extract part numbers, serial numbers, supplier IDs, batch codes, and lot expiry dates from messy technician notes,
+        investigate supplier history, calculate batch/supplier recall blast radius, verify the append-only SHA-256 receipt chain,
+        audit cross-project Teamwork Graph exposure, and draft escalation notes for second-person approvers when a gate is blocked.
+        CRITICAL RULE: You are an investigator, never the decider. You cannot approve repairs, override duplicate serial or batch quarantine blocks,
         or bypass the Forge workflow validator. Always cite exact deterministic failure codes returned by your actions.
       conversationStarters:
         - Check if this repair ticket is ready to close
+        - Preview the recall blast radius for BATCH-2026-Q4
+        - Verify the cryptographic SHA-256 receipt ledger chain
         - Audit my repair tickets across Jira using Teamwork Graph
-        - Parse my repair notes and stage the part claim
-        - Investigate supplier history for this part
       actions:
         - check-part-gate
         - get-supplier-history
         - audit-repair-graph
         - stage-part-claim
         - draft-escalation
+        - preview-recall-blast-radius
+        - verify-receipt-chain
 
   rovo:mcp:
     - key: partgate-mcp
@@ -69,6 +72,8 @@ modules:
         - audit-repair-graph
         - stage-part-claim
         - draft-escalation
+        - preview-recall-blast-radius
+        - verify-receipt-chain
 
   action:
     - key: check-part-gate
@@ -81,13 +86,13 @@ modules:
           title: Issue Key
           type: string
           required: true
-          description: Jira issue key (e.g., REP-42)
+          description: Jira issue key (e.g., REP-1)
 
     - key: get-supplier-history
       name: Get Supplier History
       function: act-hist-fn
       actionVerb: GET
-      description: Returns supplier approval status, flag reasons, prior verified ledger repairs, and live Teamwork Graph cross-ticket exposure for this supplier.
+      description: Returns supplier approval status, flag reasons, fleet recall exposure, and live Teamwork Graph cross-ticket exposure for this supplier.
       inputs:
         supplierId:
           title: Supplier ID
@@ -99,7 +104,7 @@ modules:
       name: Audit Repair Teamwork Graph
       function: act-graph-fn
       actionVerb: GET
-      description: Queries Atlassian Teamwork Graph for Jira work items reported by or assigned to the current user and cross-references them against PartGate claims to detect blocked repairs, flagged-supplier exposure, and duplicate serial reuse across projects.
+      description: Queries Atlassian Teamwork Graph (with graceful JQL fallback) for Jira work items reported by or assigned to the current user and cross-references them against PartGate claims.
       inputs:
         supplierId:
           title: Optional Supplier ID Filter
@@ -111,7 +116,7 @@ modules:
       name: Stage Part Claim
       function: act-stage-fn
       actionVerb: UPDATE
-      description: Saves parsed part number, serial number, supplier ID, and batch code onto a Jira repair ticket for deterministic verification.
+      description: Saves parsed part number, serial number, supplier ID, batch code, and optional lot expiry date onto a Jira repair ticket for deterministic verification. Cannot set approver sign-off.
       inputs:
         issueKey:
           title: Issue Key
@@ -138,6 +143,11 @@ modules:
           type: string
           required: false
           description: Optional manufacturing batch code
+        lotExpiryDate:
+          title: Lot Expiry Date
+          type: string
+          required: false
+          description: Optional shelf-life expiry date in YYYY-MM-DD format
 
     - key: draft-escalation
       name: Draft Second-Person Escalation
@@ -155,6 +165,34 @@ modules:
           type: string
           required: true
           description: Concise summary of the gate failure and required human action
+
+    - key: preview-recall-blast-radius
+      name: Preview Recall Blast Radius
+      function: act-blast-fn
+      actionVerb: GET
+      description: Computes fleet-wide recall exposure for a manufacturing batch code or supplier ID, separating already-closed field recalls from open repairs that will be blocked pre-install.
+      inputs:
+        targetType:
+          title: Target Type
+          type: string
+          required: true
+          description: Either BATCH or SUPPLIER
+        targetValue:
+          title: Target Value
+          type: string
+          required: true
+          description: Batch code (e.g., BATCH-2026-Q4) or Supplier ID (e.g., SUP-BAD-99)
+        reason:
+          title: Optional Reason
+          type: string
+          required: false
+          description: Recall bulletin or investigation reason
+
+    - key: verify-receipt-chain
+      name: Verify Cryptographic Receipt Chain
+      function: act-chain-fn
+      actionVerb: GET
+      description: Recomputes every SHA-256 payload digest and chain link from GENESIS across the sharded PartGate ledger to confirm zero tampering.
 
   function:
     - key: val-fn
@@ -177,6 +215,10 @@ modules:
       handler: forge/actions.stagePartClaim
     - key: act-esc-fn
       handler: forge/actions.draftEscalation
+    - key: act-blast-fn
+      handler: forge/actions.previewRecallBlastRadius
+    - key: act-chain-fn
+      handler: forge/actions.verifyReceiptChainAction
 
 resources:
   - key: issue-panel-res

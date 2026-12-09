@@ -5,6 +5,7 @@ import {
   getPartClaim,
   recordSerialInLedger,
 } from './storage';
+import { stampVerificationCertificate } from './witness';
 
 interface ValidatorEvent {
   issue?: {
@@ -46,17 +47,20 @@ export async function run(event: ValidatorEvent) {
     };
   }
 
-  // Append to tamper-evident hash chain and lock serial + provenance in the ledger
+  // Append to sharded tamper-evident hash chain, lock serial in ledger, and anchor witness comment in Jira
   const chained = await appendChainedReceipt(evaluation.receipt);
-  await recordSerialInLedger({
-    serialNumber: normalizeCode(claim.serialNumber),
-    partNumber: normalizeCode(claim.partNumber),
-    issueKey: normalizeCode(issueKey),
-    supplierId: normalizeCode(claim.supplierId),
-    batchCode: normalizeCode(claim.batchCode ?? 'N/A'),
-    receiptHash: chained.sha256,
-    recordedAt: chained.payload.evaluatedAt,
-  });
+  await Promise.all([
+    recordSerialInLedger({
+      serialNumber: normalizeCode(claim.serialNumber),
+      partNumber: normalizeCode(claim.partNumber),
+      issueKey: normalizeCode(issueKey),
+      supplierId: normalizeCode(claim.supplierId),
+      batchCode: normalizeCode(claim.batchCode ?? 'N/A'),
+      receiptHash: chained.sha256,
+      recordedAt: chained.payload.evaluatedAt,
+    }),
+    stampVerificationCertificate(issueKey, chained),
+  ]);
 
   return { result: true };
 }
