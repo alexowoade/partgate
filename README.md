@@ -45,6 +45,8 @@ PartGate uses Teamwork Graph to answer questions a parts check alone can't. All 
 
 To see suggestions and goals in the demo, link an Atlassian team to the project and link a goal to a demo ticket. Teamwork Graph returns empty results, not errors, when nothing is linked or a scope wasn't granted.
 
+**Prerequisite for goals:** the free, built-in **Atlassian Home for Jira Cloud** app must be enabled on the site. Without it, Jira work items can't be linked to Atlassian Goals, so "Goals at risk" and **Notify goal owners** have nothing to show.
+
 PartGate also **writes** to Teamwork Graph through its connector, described next. Reading teams and goals and writing receipts and advisories closes the loop in both directions.
 
 ## Teamwork Graph connector
@@ -54,6 +56,7 @@ PartGate's `graph:connector` publishes its own records into Teamwork Graph, so R
 **Turn it on**
 1. Site admin: **Atlassian Administration > Apps > Sites > your site > Connected apps > PartGate > Connections**, then click **Connect**. There's no form to fill in.
 2. Jira admin: on **PartGate Admin & Demo**, list the projects whose receipts may be published, tick the visibility acknowledgement, and save. Then click **Sync now**.
+3. Allow **10 to 15 minutes** for Rovo Search to index new documents. On the demo site it took about 13 minutes before a search for `SN-1001` returned the receipt.
 
 **Data scope.** Two kinds of Document objects:
 - *Verified repair receipt*, one per receipt in the hash chain: part number, serial, supplier, batch, lot expiry, verification time, payload SHA-256, and chain hashes. It links to its Jira work item (`issueIdOrKeys`) and points to `/browse/<key>`.
@@ -144,10 +147,18 @@ Then open **Fleet Command**:
 6. Click **Export audit evidence pack**, copy the JSON into `audit-pack.json`, and run:
 
    ```bash
-   node scripts/verify-pack.mjs audit-pack.json
+   node scripts/verify-pack.mjs audit-pack.json --public-key shop.pem
    ```
 
-For a single repair, open its panel and click **Export proof for an auditor**, or call the `get-receipt-proof` tool. The proof contains that receipt plus only the later hash links, so an airline or OEM can verify it with the same command without seeing any other repair.
+   `shop.pem` is the site's Ed25519 public key. Copy it from **Cryptographic signing identity** on the PartGate admin page and save it as `shop.pem`. With the key pinned, the verifier reports `Signature: VERIFIED_PINNED` as well as `STATUS: VALID`. Without `--public-key`, it still checks the SHA-256 chain but cannot confirm which site signed it.
+
+For a single repair, open its panel and click **Export proof for an auditor**, or call the `get-receipt-proof` tool. The proof contains that receipt plus only the later hash links, so an airline or OEM can verify it without seeing any other repair:
+
+```bash
+node scripts/verify-pack.mjs proof.json --public-key shop.pem
+```
+
+Share `shop.pem` with them once, through a channel separate from the proofs.
 
 ## Security model
 
@@ -213,7 +224,7 @@ The rules engine in `src/core` is pure TypeScript with no Forge imports, so ever
 
 ```bash
 npm install
-npm test            # 105 unit and integration tests (core rules, storage races, authorization, Teamwork Graph read and write, MCP tools, demo)
+npm test            # 110 tests in 13 files (core rules, signing, storage races, authorization, Teamwork Graph read and write, MCP tools, demo)
 npm run typecheck
 npm run lint        # forge lint
 forge deploy && forge install

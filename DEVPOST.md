@@ -54,7 +54,7 @@ This is the core design decision, and we enforce it in code, not in the prompt:
 - **Pure rules engine:** `src/core` has no Forge imports. The validator, panel, Fleet Command, and AI tools all call the same functions, so they always agree.
 - **Race-safe storage:** one key per record, read with prefix queries. Serial locks and hash-chain slots use KVS `FAIL_IF_EXISTS`, so two simultaneous closes of the same part can't both succeed.
 - **Teamwork Graph:** six documented curated queries (`atlassianTeamsBySpace`, `atlassianTeamMembers`, `jiraWorkItemGoals`, `jiraSpaceWorkItems`, and the user's reported and assigned work items), all run as the user with granular `read:graph:*` scopes.
-- **105 automated tests**, including concurrent-close races, permission denials, approval tampering, Teamwork Graph reads and connector writes, proof forgery detection through the offline CLI, and an end-to-end run of the demo scenario.
+- **110 automated tests in 13 files**, including concurrent-close races, permission denials, approval tampering, Ed25519 signing, Teamwork Graph reads and connector writes, proof forgery detection through the offline CLI, and an end-to-end run of the demo scenario.
 - Runs on Atlassian: no external egress.
 
 ## Challenges
@@ -103,7 +103,7 @@ Atlassian Forge, Jira Cloud, Rovo Agents, Rovo MCP, Rovo Skills, Teamwork Graph,
 - [ ] Confirm Rovo is enabled on the test site, and test the agent, the **Ask PartGate Investigator** button, and an MCP client.
 - [ ] Link an Atlassian team to the demo project and a goal to a demo ticket, so the Teamwork Graph sections show data on camera.
 - [ ] Try the automation rule in the README. Leave it out of the video if it fails.
-- [ ] Connect the PartGate connector in Atlassian Administration, opt the demo project in, click **Sync now**, then search Rovo for a demo serial. Allow a few minutes for indexing.
+- [ ] Connect the PartGate connector in Atlassian Administration, opt the demo project in, click **Sync now**, then search Rovo for a demo serial. Allow 10 to 15 minutes for indexing (about 13 minutes on the demo site).
 - [ ] Submit the Marketplace listing today (see `MARKETPLACE.md`); review takes longer than the time left.
 - [ ] Record and upload the video (public YouTube or Vimeo).
 - [ ] Paste the installation link and the README setup steps into Devpost.
