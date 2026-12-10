@@ -60,6 +60,19 @@ Optional settings on the admin page:
 - **Approver group:** only members of this Jira group may sign off. Leave it empty to allow anyone with the Transition Issues permission.
 - **Watched projects:** limit the early-warning trigger to specific projects.
 
+## Use the tools from other AI clients (optional)
+
+The 8 tools are available in three places, all backed by the same Forge functions and permission checks:
+
+1. **PartGate Investigator**, the built-in Rovo agent.
+2. **Your own Rovo Studio agents:** in Rovo, choose **Create agent > Add tools > Connected apps > PartGate**.
+3. **External MCP clients**, such as Cursor, Claude Code, or the free MCP Inspector:
+   - A site admin first turns the tools on, because external access is off by default: **Atlassian Administration > Apps > Sites > your site > Connected apps > PartGate > Tools**.
+   - Add this remote MCP server URL to the client: `https://mcp.atlassian.com/forge/ce96447e-d647-4341-abac-17a829da7394`
+   - Connect and approve the OAuth screen for your site. Every call runs as you, with your Jira permissions.
+
+For a quick test without an AI subscription, run `npx @modelcontextprotocol/inspector`, choose Streamable HTTP, and paste the URL above.
+
 ## Run the agent from automation or a workflow (optional)
 
 Rovo agents can run inside Jira automation rules. The agent's prompt has an automation mode: it asks no questions and replies in a few lines.
