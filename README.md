@@ -111,6 +111,24 @@ The 10 tools are available in three places, all backed by the same Forge functio
 
 For a quick test without an AI subscription, run `npx @modelcontextprotocol/inspector`, choose Streamable HTTP, and paste the URL above.
 
+### Connect from Cursor (Remote MCP)
+
+1. **Admin prerequisite (once per site):** turn on external access to the tools in **Atlassian Administration > Apps > Sites > `<your-site>` > Connected apps > PartGate > Tools > Enable tools**.
+2. In Cursor, open **Cursor > Settings > Cursor Settings > Tools & MCP > New MCP server**. This opens `~/.cursor/mcp.json`. Add:
+
+   ```json
+   {
+     "mcpServers": {
+       "partgate": {
+         "url": "https://mcp.atlassian.com/forge/ce96447e-d647-4341-abac-17a829da7394"
+       }
+     }
+   }
+   ```
+
+3. Save. Cursor shows **partgate** under Tools & MCP. Click it to connect, then approve the Atlassian OAuth screen for your site. No API token goes in the file.
+4. Ask the Cursor agent, for example: *"Use simulate-gate to check part HYD-VALVE-44, serial SN-1001, supplier SUP-OEM-01."* Calls run as you, with your Jira permissions.
+
 ## Photo suggestion from Rovo chat
 
 A technician can read part details from a photo instead of typing them:
