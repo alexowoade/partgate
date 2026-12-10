@@ -258,7 +258,7 @@ export async function seedDemo(options: {
     `3. Open ${k(3)}, click Sign Off as the second person, then close it. A receipt is minted and a witness certificate comment appears.`,
     `4. Edit any field on ${k(3)} after signing off: the approval is cleared automatically (STALE_APPROVAL protection).`,
     `5. In Fleet Command, quarantine ${DEMO_RECALL_BATCH}: ${k(0)} becomes a critical field recall and open repairs on that batch are hard-blocked.`,
-    '6. Run the tamper drill and export the audit pack, then verify it offline with node scripts/verify-pack.mjs.',
+    '6. Run the tamper drill and export the audit pack, then verify it offline with node scripts/verify-pack.mjs audit-pack.json --public-key shop.pem (copy shop.pem, the site Ed25519 public key, from PartGate Admin & Demo).',
   ];
 
   return {

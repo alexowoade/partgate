@@ -777,7 +777,8 @@ const FleetCommandApp = () => {
             <Stack space="space.100">
               <Text>
                 {auditPack.receiptsCount} receipt(s), chain {auditPack.valid ? 'VALID' : 'BROKEN'}. Copy the JSON below
-                into audit-pack.json, then run: node scripts/verify-pack.mjs audit-pack.json
+                into audit-pack.json, then run: node scripts/verify-pack.mjs audit-pack.json --public-key shop.pem (copy
+                shop.pem, the site Ed25519 public key, from PartGate Admin & Demo)
               </Text>
               <CodeBlock language="json" text={auditPack.json} showLineNumbers={false} />
             </Stack>

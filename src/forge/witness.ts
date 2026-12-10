@@ -38,7 +38,7 @@ export async function stampVerificationCertificate(
           )
         ),
         paragraph(
-          'Verify offline: export the Audit Evidence Pack from PartGate Fleet Command, then run node scripts/verify-pack.mjs audit-pack.json'
+          'Verify offline: export the Audit Evidence Pack from PartGate Fleet Command, then run node scripts/verify-pack.mjs audit-pack.json --public-key shop.pem (shop.pem is the site Ed25519 public key from PartGate Admin & Demo)'
         )
       )
     );

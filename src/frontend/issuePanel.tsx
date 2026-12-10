@@ -468,7 +468,8 @@ const App = () => {
               <Stack space="space.100">
                 <Text>
                   {proof.verification?.valid ? 'Proof verified.' : 'Proof failed verification.'} Save the JSON as
-                  receipt-proof.json and the recipient runs: node scripts/verify-pack.mjs receipt-proof.json
+                  proof.json and the recipient runs: node scripts/verify-pack.mjs proof.json --public-key shop.pem (copy
+                  shop.pem, the site Ed25519 public key, from PartGate Admin & Demo)
                 </Text>
                 <CodeBlock language="json" text={proof.json} showLineNumbers={false} />
               </Stack>
