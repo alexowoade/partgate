@@ -385,7 +385,7 @@ export async function getReceiptProof(payload: ActionPayload) {
       proof,
       proofJson: JSON.stringify(proof, null, 2),
       howToVerify:
-        'Save proofJson as receipt-proof.json and run: node scripts/verify-pack.mjs receipt-proof.json. Then compare the chain head with the witness comment on the Jira ticket.',
+        'Save proofJson as proof.json and run: node scripts/verify-pack.mjs proof.json --public-key shop.pem. Copy shop.pem (the site Ed25519 public key) from PartGate Admin & Demo. Then compare the chain head with the witness comment on the Jira ticket.',
     };
   });
 }
