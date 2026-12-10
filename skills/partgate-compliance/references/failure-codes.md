@@ -2,7 +2,7 @@
 
 | Code | Severity | Meaning | Required human action |
 | :--- | :--- | :--- | :--- |
-| `NO_CLAIM_LOGGED` | Blocker | No replacement-part claim exists for the issue. | Log the part details in the PartGate panel, or stage them with `stage-part-claim`. |
+| `NO_CLAIM_LOGGED` | Blocker | No replacement-part claim exists for the issue. | Log the part details in the PartGate panel, or stage a draft with `stage-part-claim` and confirm it in the panel. |
 | `INVALID_CLAIM_FIELDS` | Blocker | Part number, serial, supplier ID, or installer is missing, or the lot expiry date is not a real YYYY-MM-DD date. | Enter the values printed on the physical label. |
 | `DUPLICATE_SERIAL` | Critical | This part number and serial are already bound to another verified repair. | Quarantine the part and inspect it for counterfeiting or a misread label. |
 | `UNKNOWN_SUPPLIER` | Blocker | The supplier ID is not in the supplier directory. | A Jira admin vets and registers the supplier on the PartGate admin page. |

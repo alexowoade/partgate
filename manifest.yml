@@ -168,7 +168,7 @@ modules:
       name: Stage Part Claim
       function: act-stage-fn
       actionVerb: UPDATE
-      description: Saves exact part number, serial, supplier ID, batch code, and optional lot expiry onto a Jira repair ticket (needs Edit Issues). Caller becomes installer of record; changed details clear any prior sign-off. Cannot approve.
+      description: Saves part details read from a photo or notes as a DRAFT on a Jira repair ticket (needs Edit Issues). Never changes the logged claim or its sign-off; a person confirms, edits, or discards it in the PartGate panel. Cannot approve.
       inputs:
         issueKey:
           title: Issue Key
@@ -188,8 +188,8 @@ modules:
         supplierId:
           title: Supplier ID
           type: string
-          required: true
-          description: Supplier identifier
+          required: false
+          description: Supplier identifier, only if it is visible or stated. Leave empty rather than guess.
         batchCode:
           title: Batch Code
           type: string
@@ -200,6 +200,16 @@ modules:
           type: string
           required: false
           description: Optional shelf-life expiry date in YYYY-MM-DD format
+        sourceType:
+          title: Source Type
+          type: string
+          required: false
+          description: PHOTO when the values were read from an image uploaded in chat, otherwise TEXT
+        sourceNote:
+          title: Source Note
+          type: string
+          required: false
+          description: Short note on what was read, e.g. "Nameplate photo uploaded in Rovo chat"
 
     - key: draft-escalation
       name: Draft Second-Person Escalation

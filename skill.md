@@ -8,7 +8,7 @@ PartGate enforces closure with a deterministic Jira workflow validator. Agents c
 - Identity comes from the invocation context, never from tool inputs.
 - Every issue-scoped tool checks the caller's Jira permissions first and returns `PERMISSION_DENIED` otherwise.
 - Fleet-wide results only include projects the caller can browse, and report how many items were hidden.
-- No tool can write approval fields. Staging changed part details clears any existing sign-off.
+- No tool can write approval fields or change a logged claim. `stage-part-claim` only saves a draft that a person confirms in the PartGate panel.
 
 ## Tools
 
@@ -16,7 +16,7 @@ PartGate enforces closure with a deterministic Jira workflow validator. Agents c
 | :--- | :--- | :--- | :--- |
 | `check-part-gate` | `issueKey` | Browse | Read-only. Returns `allowed` plus failure codes. |
 | `get-repair-context` | `issueKey` | Browse | Read-only. Teamwork Graph goals linked to the repair and people in linked teams who could inspect it. |
-| `stage-part-claim` | `issueKey`, `partNumber`, `serialNumber`, `supplierId`, `batchCode?`, `lotExpiryDate?` | Browse + Edit | Saves the claim. The caller becomes the installer of record. |
+| `stage-part-claim` | `issueKey`, `partNumber`, `serialNumber`, `supplierId?`, `batchCode?`, `lotExpiryDate?`, `sourceType?`, `sourceNote?` | Browse + Edit | Saves a draft for a person to confirm, edit, or discard in the panel. Never changes the logged claim or its sign-off. |
 | `get-supplier-history` | `supplierId` | Browse (filters results) | Read-only. Supplier status, recall exposure, Teamwork Graph exposure. |
 | `audit-repair-graph` | `supplierId?` | The caller's own graph | Read-only. Reported and assigned repairs with gate status. |
 | `preview-recall-blast-radius` | `targetType` (BATCH or SUPPLIER), `targetValue`, `reason?` | Browse (filters results) | Read-only. Closed recalls versus open blocked repairs. |
@@ -30,6 +30,6 @@ PartGate enforces closure with a deterministic Jira workflow validator. Agents c
 
 ## Recommended workflow
 1. `check-part-gate` on the ticket.
-2. If no claim is logged, extract details from the notes and call `stage-part-claim`.
+2. If no claim is logged, extract details from the notes or a photo uploaded in chat and call `stage-part-claim`, then ask the technician to confirm the draft in the panel.
 3. Investigate blockers with `get-supplier-history`, `preview-recall-blast-radius`, or `audit-repair-graph`.
 4. Call `draft-escalation` citing the exact codes so a human approver can act.

@@ -16,6 +16,8 @@ import {
   getGateContext,
   getPartClaim,
   getRecallTicket,
+  getDraft,
+  deleteDraft,
   getReceiptChain,
   getSettings,
   getStoredReceipt,
@@ -57,13 +59,14 @@ resolver.define('getGateState', async ({ context }) =>
   handled(async () => {
     const issueKey = issueKeyFrom(context);
     const callerAccountId = await resolveCallerAccountId(context);
-    const [claim, gateContext, storedReceipt, settings, recallTicket, canEdit] = await Promise.all([
+    const [claim, gateContext, storedReceipt, settings, recallTicket, canEdit, draft] = await Promise.all([
       getPartClaim(issueKey),
       getGateContext(),
       getStoredReceipt(issueKey),
       getSettings(),
       getRecallTicket(issueKey),
       hasEditPermission(issueKey),
+      getDraft(issueKey),
     ]);
 
     const evaluation = claim
@@ -92,6 +95,9 @@ resolver.define('getGateState', async ({ context }) =>
       evaluation,
       storedReceipt,
       approvalCurrent: claim ? isApprovalCurrent(claim) : false,
+      // A sign-off recorded before approvals were bound to part details (pre-v4) has no digest.
+      legacyApproval: Boolean(claim?.approverAccountId && !claim.approvedClaimDigest),
+      draft,
       recallTicket,
       approverGroupName: settings.approverGroupName ?? null,
       permissions: { canEdit, canSignOff, signOffBlockedReason },
@@ -177,30 +183,64 @@ resolver.define('requestSignOff', async ({ payload, context }) =>
   })
 );
 
+/** The human save path, shared by "Save changes" and "Confirm draft". */
+async function saveClaimAsCaller(issueKey: string, fields: unknown, context: unknown) {
+  const input = validateClaimInput((fields ?? {}) as Record<string, unknown>);
+  if (!input.ok) return { errors: input.errors };
+
+  await requireIssuePermissions(issueKey, ['EDIT_ISSUES']);
+  const callerAccountId = await resolveCallerAccountId(context);
+  const existing = await getPartClaim(issueKey);
+
+  const draft: PartClaim = {
+    issueKey,
+    ...input.value,
+    installerAccountId: existing?.installerAccountId || callerAccountId,
+    evaluatedAt: new Date().toISOString(),
+  };
+  // Whoever changes the part details becomes the installer of record.
+  if (!existing || claimContentChanged(existing, draft)) {
+    draft.installerAccountId = callerAccountId;
+  }
+
+  const { claim, approvalCleared } = await savePartClaim(draft);
+  const evaluation = evaluatePartGate(claim, await getGateContext());
+  return { claim, evaluation, approvalCleared };
+}
+
 resolver.define('saveClaim', async ({ payload, context }) =>
+  handled(async () => saveClaimAsCaller(issueKeyFrom(context), payload, context))
+);
+
+/**
+ * A person confirms (optionally after editing) the AI-suggested draft. This is the only way a draft
+ * becomes a claim, and it goes through exactly the same path as a manual save.
+ */
+resolver.define('confirmDraft', async ({ payload, context }) =>
   handled(async () => {
     const issueKey = issueKeyFrom(context);
-    const input = validateClaimInput(payload ?? {});
-    if (!input.ok) return { errors: input.errors };
-
-    await requireIssuePermissions(issueKey, ['EDIT_ISSUES']);
-    const callerAccountId = await resolveCallerAccountId(context);
-    const existing = await getPartClaim(issueKey);
-
-    const draft: PartClaim = {
-      issueKey,
-      ...input.value,
-      installerAccountId: existing?.installerAccountId || callerAccountId,
-      evaluatedAt: new Date().toISOString(),
+    const draft = await getDraft(issueKey);
+    if (!draft) return { error: 'There is no pending draft for this ticket.' };
+    const fields = {
+      partNumber: payload?.partNumber ?? draft.partNumber,
+      serialNumber: payload?.serialNumber ?? draft.serialNumber,
+      supplierId: payload?.supplierId ?? draft.supplierId ?? '',
+      batchCode: payload?.batchCode ?? draft.batchCode ?? '',
+      lotExpiryDate: payload?.lotExpiryDate ?? draft.lotExpiryDate ?? '',
     };
-    // Whoever changes the part details becomes the installer of record.
-    if (!existing || claimContentChanged(existing, draft)) {
-      draft.installerAccountId = callerAccountId;
-    }
+    const result = await saveClaimAsCaller(issueKey, fields, context);
+    if ('claim' in result) await deleteDraft(issueKey);
+    return result;
+  })
+);
 
-    const { claim, approvalCleared } = await savePartClaim(draft);
-    const evaluation = evaluatePartGate(claim, await getGateContext());
-    return { claim, evaluation, approvalCleared };
+/** Discards the draft. The logged claim and its sign-off are not touched. */
+resolver.define('discardDraft', async ({ context }) =>
+  handled(async () => {
+    const issueKey = issueKeyFrom(context);
+    await requireIssuePermissions(issueKey, ['EDIT_ISSUES']);
+    await deleteDraft(issueKey);
+    return { discarded: true };
   })
 );
 

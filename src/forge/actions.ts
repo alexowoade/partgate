@@ -1,10 +1,10 @@
 import { getSitePublicKeyInfo } from './signingKey';
-import { claimContentChanged } from '../core/approval';
+import { draftMatchesClaim, validateDraftInput, type PartClaimDraft } from '../core/draft';
 import { evaluatePartGate, isValidIsoDate } from '../core/gate';
 import { buildReceiptProof, verifyReceiptChain, verifyReceiptProof } from '../core/receipt';
 import { computeRecallBlastRadius } from '../core/recall';
 import { simulatePartCheck } from '../core/simulate';
-import type { PartClaim, RecallBlastRadius } from '../core/types';
+import type { RecallBlastRadius } from '../core/types';
 import {
   clampText,
   MAX_ESCALATION_SUMMARY,
@@ -29,7 +29,7 @@ import {
   getReceiptChain,
   getSerialLedger,
   getStoredReceipt,
-  savePartClaim,
+  saveDraft,
 } from './storage';
 import { auditUserRepairGraph, isNeedsAuthError } from './teamworkGraph';
 
@@ -178,12 +178,19 @@ export async function auditRepairGraph(payload: ActionPayload, context?: unknown
   });
 }
 
+/**
+ * Stages AI-read part details (from a photo uploaded in Rovo chat or from pasted notes) as a DRAFT.
+ *
+ * The draft is stored under its own key and never touches the logged claim, its approval, or the
+ * gate: cancelling or ignoring a draft leaves the ticket exactly as it was. A person confirms, edits,
+ * or discards it in the PartGate panel; only confirmation writes a claim, through savePartClaim.
+ */
 export async function stagePartClaim(payload: ActionPayload, context?: unknown) {
   return guarded(async () => {
     const issueKey = resolveIssueKey(payload);
     if (!issueKey) return { staged: false, error: 'A valid Jira issue key (e.g. REP-12) is required.' };
 
-    const input = validateClaimInput({
+    const input = validateDraftInput({
       partNumber: payload?.partNumber,
       serialNumber: payload?.serialNumber,
       supplierId: payload?.supplierId,
@@ -194,30 +201,59 @@ export async function stagePartClaim(payload: ActionPayload, context?: unknown) 
 
     await requireIssuePermissions(issueKey, ['BROWSE_PROJECTS', 'EDIT_ISSUES']);
     const callerAccountId = await resolveCallerAccountId(context);
-
     const existing = await getPartClaim(issueKey);
-    const draft: PartClaim = {
-      issueKey,
-      ...input.value,
-      installerAccountId: existing?.installerAccountId || callerAccountId,
-      evaluatedAt: new Date().toISOString(),
-    };
-    // Whoever changes the part details becomes the installer of record, so they cannot approve them.
-    if (!existing || claimContentChanged(existing, draft)) {
-      draft.installerAccountId = callerAccountId;
+
+    if (existing && draftMatchesClaim(input.value, existing)) {
+      // Nothing to confirm: the photo or notes agree with what is already logged.
+      return {
+        staged: false,
+        matchesLoggedClaim: true,
+        claimUnchanged: true,
+        loggedClaim: { partNumber: existing.partNumber, serialNumber: existing.serialNumber, supplierId: existing.supplierId },
+        policyNote:
+          'The values read match the claim already logged on this ticket. No draft was created and the ticket, including any sign-off, is unchanged.',
+      };
     }
 
-    const { claim, approvalCleared } = await savePartClaim(draft);
-    const evaluation = evaluatePartGate(claim, await getGateContext());
+    const source = String(payload?.sourceType ?? '').toUpperCase() === 'PHOTO' ? 'ROVO_CHAT_PHOTO' : 'ROVO_CHAT_TEXT';
+    const sourceNote = clampText(payload?.sourceNote, 200);
+    const draft: PartClaimDraft = {
+      issueKey,
+      ...input.value,
+      source,
+      ...(sourceNote ? { sourceNote } : {}),
+      suggestedByAccountId: callerAccountId,
+      suggestedAt: new Date().toISOString(),
+    };
+    await saveDraft(draft);
+
+    // Preview of the part rules only, so the agent can warn early. The gate itself still ignores drafts.
+    const preview = draft.supplierId
+      ? simulatePartCheck(
+          {
+            partNumber: draft.partNumber,
+            serialNumber: draft.serialNumber,
+            supplierId: draft.supplierId,
+            batchCode: draft.batchCode ?? 'N/A',
+            ...(draft.lotExpiryDate ? { lotExpiryDate: draft.lotExpiryDate } : {}),
+          },
+          await getGateContext(),
+          { evaluationDate: new Date().toISOString().slice(0, 10), issueKey, installerAccountId: callerAccountId }
+        )
+      : null;
 
     return {
       staged: true,
-      claim,
-      evaluation,
-      approvalCleared,
-      policyNote: approvalCleared
-        ? 'Part details changed, so the previous second-person sign-off was cleared. A different human must sign off again in the PartGate panel.'
-        : 'Claim staged for human inspection. A second human user must sign off in the PartGate panel before closing.',
+      draft,
+      claimUnchanged: true,
+      existingClaimHasSignOff: Boolean(existing?.approverAccountId),
+      previewIfConfirmed: preview,
+      missingFields: draft.supplierId ? [] : ['supplierId'],
+      policyNote:
+        'Draft saved for human review. The logged claim and any sign-off are unchanged. The technician must open the PartGate panel on this ticket and confirm, edit, or discard the draft.' +
+        (existing?.approverAccountId
+          ? ' If they confirm changed details, the existing sign-off no longer covers them and a second person must sign off again.'
+          : ''),
     };
   });
 }

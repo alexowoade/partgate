@@ -83,9 +83,10 @@ describe('Rovo / MCP actions respect Jira permissions', () => {
     expect(res.errors.length).toBeGreaterThan(0);
   });
 
-  it('stage-part-claim cannot inject an approver and clears an approval when details change', async () => {
+  it('stage-part-claim cannot inject an approver and never touches a signed claim', async () => {
     jira.permissions['REP-1'] = ['BROWSE_PROJECTS', 'EDIT_ISSUES'];
     await savePartClaim(applyApproval(claim('REP-1'), QA, 'TEST'), { allowApproval: true });
+    const before = await getPartClaim('REP-1');
 
     const res: any = await stagePartClaim(
       {
@@ -99,10 +100,11 @@ describe('Rovo / MCP actions respect Jira permissions', () => {
     );
 
     expect(res.staged).toBe(true);
-    expect(res.approvalCleared).toBe(true);
-    expect(res.claim.approverAccountId).toBeUndefined();
-    expect(res.claim.installerAccountId).toBe('acct-rovo-user');
-    expect(res.evaluation.failures.map((f: any) => f.code)).toContain('MISSING_SECOND_APPROVER');
+    expect(res.claimUnchanged).toBe(true);
+    expect(res.draft.approverAccountId).toBeUndefined();
+    expect(res.draft.serialNumber).toBe('SN-SWAPPED');
+    expect(await getPartClaim('REP-1')).toEqual(before);
+    expect(before?.approverAccountId).toBe(QA);
   });
 
   it('draft-escalation posts as the calling user and needs Add Comments', async () => {

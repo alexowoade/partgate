@@ -20,7 +20,7 @@ Use this skill when triaging maintenance, repair and overhaul (MRO), medical-dev
 | :--- | :--- | :--- |
 | `check-part-gate` | Decide whether a repair can close. Call it before any statement about readiness. | Read-only. `issueKey` defaults to the issue being viewed. |
 | `get-repair-context` | Explain business impact and find an independent inspector for a blocked repair. | Read-only. Uses Teamwork Graph to return goals linked to the work item and people in teams linked to the project, excluding the installer. Candidates only: they must still sign off themselves. |
-| `stage-part-claim` | Save part details extracted from technician notes, invoices, or labels. | The caller becomes the installer of record. If an approved claim's details change, the sign-off is cleared, so warn the user first. |
+| `stage-part-claim` | Save part details read from technician notes, invoices, or a photo uploaded in chat as a **draft**. | Never changes the logged claim or its sign-off. A person confirms, edits, or discards the draft in the PartGate panel. Supplier is optional when it isn't visible. If it returns `matchesLoggedClaim`, nothing was saved because the values already match. |
 | `get-supplier-history` | Explain why a supplier is flagged or unknown and which repairs use it. | Read-only. Includes Teamwork Graph exposure for the current user. |
 | `audit-repair-graph` | List the user's reported and assigned repairs across projects with their gate status. | Read-only. Uses Teamwork Graph, with a JQL fallback. Optional `supplierId` filter. |
 | `preview-recall-blast-radius` | Estimate the impact of a batch or supplier recall before anyone enforces it. | Read-only. Separates closed repairs already in service from open repairs that will be blocked. |
@@ -31,7 +31,7 @@ Use this skill when triaging maintenance, repair and overhaul (MRO), medical-dev
 
 ## Standard workflow
 1. **Check the gate.** Call `check-part-gate`. If it returns `NO_CLAIM_LOGGED` or `INVALID_CLAIM_FIELDS`, go to step 2. Otherwise go to step 3.
-2. **Stage the claim.** Extract the part number, serial, supplier ID, batch code, and lot expiry from the ticket text or the user's message. Confirm any uncertain value with the user, then call `stage-part-claim` and report the new gate result.
+2. **Stage a draft.** Extract the part number, serial, supplier ID, batch code, and lot expiry from the ticket text, the user's message, or a photo uploaded in this chat. Quote what you read, leave out anything unclear, then call `stage-part-claim`. Tell the user the draft is waiting in the PartGate panel and the gate ignores it until they confirm it there. You cannot read images attached to Jira tickets.
 3. **Investigate blockers.**
    - `FLAGGED_SUPPLIER` or `UNKNOWN_SUPPLIER`: call `get-supplier-history`.
    - `QUARANTINED_BATCH`: call `preview-recall-blast-radius` with `targetType: BATCH`.

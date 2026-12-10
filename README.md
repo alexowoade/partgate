@@ -111,6 +111,17 @@ The 10 tools are available in three places, all backed by the same Forge functio
 
 For a quick test without an AI subscription, run `npx @modelcontextprotocol/inspector`, choose Streamable HTTP, and paste the URL above.
 
+## Photo suggestion from Rovo chat
+
+A technician can read part details from a photo instead of typing them:
+
+1. On the ticket, click **Read a part photo with Rovo** in the PartGate panel. That opens PartGate Investigator in Rovo chat.
+2. Upload a photo of the part's label or nameplate **into the chat**. Rovo can't read images attached to Jira tickets ([ROVO-388](https://jira.atlassian.com/browse/ROVO-388)), so the photo must go in the chat.
+3. Rovo reads the part number, serial, and supplier (plus batch and expiry if visible), quotes what it read, and stages a **draft**.
+4. Back in the panel, click **Refresh**. The draft appears with three choices: **Confirm and save claim**, **Edit before saving**, or **Discard draft**.
+
+The draft is stored separately from the claim. The gate never reads it, and it never carries sign-off fields. Staging, ignoring, or discarding a draft leaves the ticket exactly as it was, including any sign-off. Only a person confirming the draft writes a claim, through the same save path as typing it in. If the confirmed details differ from a signed claim, a second person must sign off again. If the photo matches the logged claim, no draft is created.
+
 ## Run the agent from automation or a workflow (optional)
 
 Rovo agents can run inside Jira automation rules. The agent's prompt has an automation mode: it asks no questions and replies in a few lines.

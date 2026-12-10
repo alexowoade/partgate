@@ -42,6 +42,7 @@ const App = () => {
   const [notice, setNotice] = useState<{ tone: 'success' | 'warning' | 'error'; title: string; lines: string[] } | null>(null);
   const [verifyMsg, setVerifyMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [editingDraft, setEditingDraft] = useState(false);
   const [repairContext, setRepairContext] = useState<any>(null);
   const [contextLoading, setContextLoading] = useState(false);
   const [rovoEnabled, setRovoEnabled] = useState(false);
@@ -122,13 +123,9 @@ const App = () => {
 
   const onSave = () =>
     runAction(async () => {
-      const res: any = await invoke('saveClaim', {
-        partNumber,
-        serialNumber,
-        supplierId,
-        batchCode,
-        lotExpiryDate,
-      });
+      const fields = { partNumber, serialNumber, supplierId, batchCode, lotExpiryDate };
+      // When editing an AI draft, saving confirms that draft (and clears it) through the same save path.
+      const res: any = await invoke(editingDraft ? 'confirmDraft' : 'saveClaim', fields);
       if (res?.errors?.length) {
         setNotice({ tone: 'error', title: 'Fix these fields', lines: res.errors });
         return;
@@ -137,6 +134,7 @@ const App = () => {
         setNotice({ tone: 'error', title: 'Not saved', lines: [res.error] });
         return;
       }
+      setEditingDraft(false);
       setNotice(
         res?.approvalCleared
           ? {
@@ -146,6 +144,61 @@ const App = () => {
             }
           : { tone: 'success', title: 'Part claim saved', lines: ['The gate was re-evaluated.'] }
       );
+      await refresh();
+    });
+
+  const onConfirmDraft = () =>
+    runAction(async () => {
+      const res: any = await invoke('confirmDraft', {});
+      if (res?.errors?.length) {
+        setNotice({
+          tone: 'error',
+          title: 'The draft needs a correction before it can be saved',
+          lines: [...res.errors, 'Click "Edit before saving" to fix it.'],
+        });
+        return;
+      }
+      if (res?.error) {
+        setNotice({ tone: 'error', title: 'Draft not saved', lines: [res.error] });
+        return;
+      }
+      setNotice(
+        res?.approvalCleared
+          ? {
+              tone: 'warning',
+              title: 'Draft confirmed. Previous sign-off cleared',
+              lines: ['The confirmed details differ from what was signed, so a second person must sign off again.'],
+            }
+          : { tone: 'success', title: 'Draft confirmed and saved as the part claim', lines: ['The gate was re-evaluated.'] }
+      );
+      await refresh();
+    });
+
+  const onEditDraft = () => {
+    const d = state?.draft;
+    if (!d) return;
+    setPartNumber(d.partNumber ?? '');
+    setSerialNumber(d.serialNumber ?? '');
+    setSupplierId(d.supplierId ?? state?.claim?.supplierId ?? '');
+    setBatchCode(d.batchCode ?? '');
+    setLotExpiryDate(d.lotExpiryDate ?? '');
+    setEditingDraft(true);
+    setNotice({
+      tone: 'warning',
+      title: 'Draft copied into the form below',
+      lines: ['Check every value against the physical part, correct anything wrong, then click "Save corrected claim".'],
+    });
+  };
+
+  const onDiscardDraft = () =>
+    runAction(async () => {
+      const res: any = await invoke('discardDraft');
+      if (res?.error) {
+        setNotice({ tone: 'error', title: 'Draft not discarded', lines: [res.error] });
+        return;
+      }
+      setEditingDraft(false);
+      setNotice({ tone: 'success', title: 'Draft discarded', lines: ['The logged claim and any sign-off are unchanged.'] });
       await refresh();
     });
 
@@ -260,6 +313,21 @@ const App = () => {
             Ask PartGate Investigator
           </Button>
         )}
+        {rovoEnabled && canEdit && (
+          <Button
+            appearance="subtle"
+            onClick={() =>
+              askInvestigator(
+                `I'm going to upload a photo of the replacement part's label or nameplate for ${state.issueKey}. Read the part number, serial number, and supplier (plus batch and lot expiry if visible), tell me exactly what you read, and stage it as a draft claim on ${state.issueKey} for me to confirm in the PartGate panel.`
+              )
+            }
+          >
+            Read a part photo with Rovo
+          </Button>
+        )}
+        <Button appearance="subtle" onClick={refresh} isDisabled={busy}>
+          Refresh
+        </Button>
       </Inline>
 
       {state.recallTicket && (
@@ -286,6 +354,45 @@ const App = () => {
           <Text>
             This repair cannot close until the replacement part is logged below and a second person signs off.
           </Text>
+        </SectionMessage>
+      )}
+
+      {state.draft && (
+        <SectionMessage title="Suggested part details from Rovo (not saved)" appearance="discovery">
+          <Stack space="space.100">
+            <Text>
+              {state.draft.source === 'ROVO_CHAT_PHOTO' ? 'Read from a photo in Rovo chat' : 'Suggested in Rovo chat'}
+              {state.draft.sourceNote ? ` (${state.draft.sourceNote})` : ''} on{' '}
+              {String(state.draft.suggestedAt).replace('T', ' ').slice(0, 16)} UTC. The gate ignores this until you
+              confirm it.
+            </Text>
+            <Text>Part number: {state.draft.partNumber}</Text>
+            <Text>Serial number: {state.draft.serialNumber}</Text>
+            <Text>Supplier: {state.draft.supplierId ?? 'not visible, add it before saving'}</Text>
+            {state.draft.batchCode && <Text>Batch: {state.draft.batchCode}</Text>}
+            {state.draft.lotExpiryDate && <Text>Lot expiry: {state.draft.lotExpiryDate}</Text>}
+            {claim?.approverAccountId && (
+              <Text>
+                This ticket has a sign-off. If you confirm details that differ from the logged claim, a second person must
+                sign off again.
+              </Text>
+            )}
+            {canEdit ? (
+              <Inline space="space.100" shouldWrap>
+                <Button appearance="primary" onClick={onConfirmDraft} isDisabled={busy || !state.draft.supplierId}>
+                  Confirm and save claim
+                </Button>
+                <Button appearance="default" onClick={onEditDraft} isDisabled={busy}>
+                  Edit before saving
+                </Button>
+                <Button appearance="subtle" onClick={onDiscardDraft} isDisabled={busy}>
+                  Discard draft
+                </Button>
+              </Inline>
+            ) : (
+              <Text>You need Edit Issues permission to confirm or discard this draft.</Text>
+            )}
+          </Stack>
         </SectionMessage>
       )}
 
@@ -320,6 +427,13 @@ const App = () => {
           {claim.approvedAt && (
             <Text>
               Signed {claim.approvedAt.replace('T', ' ').slice(0, 16)} UTC via {claim.approvalBasis ?? 'unknown basis'}
+            </Text>
+          )}
+          {state.legacyApproval && (
+            <Text>
+              This sign-off was recorded by an older PartGate version, before sign-offs were bound to the exact part
+              details, so it shows as STALE. A second person (not the installer) needs to inspect the part and sign off
+              again.
             </Text>
           )}
           {state.approverGroupName && <Text>Approvers must belong to: {state.approverGroupName}</Text>}
@@ -408,11 +522,24 @@ const App = () => {
           isDisabled={!canEdit}
           onChange={(value: string) => setLotExpiryDate(value ?? '')}
         />
-        <Box>
+        <Inline space="space.100">
           <Button appearance="default" onClick={onSave} isDisabled={busy || !canEdit}>
-            {claim ? 'Save changes' : 'Log part claim'}
+            {editingDraft ? 'Save corrected claim' : claim ? 'Save changes' : 'Log part claim'}
           </Button>
-        </Box>
+          {editingDraft && (
+            <Button
+              appearance="subtle"
+              isDisabled={busy}
+              onClick={async () => {
+                setEditingDraft(false);
+                setNotice(null);
+                await refresh();
+              }}
+            >
+              Stop editing
+            </Button>
+          )}
+        </Inline>
         {claim?.approverAccountId && canEdit && (
           <Text>Saving changed details clears the current sign-off.</Text>
         )}

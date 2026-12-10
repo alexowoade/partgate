@@ -4,6 +4,7 @@ import { kvs } from '@forge/kvs';
 import { claimContentChanged, stripApproval } from '../core/approval';
 import { findLedgerEntry, normalizeCode, type GateContext } from '../core/gate';
 import { appendToReceiptChain, GENESIS_HASH } from '../core/receipt';
+import type { PartClaimDraft } from '../core/draft';
 import type {
   AppSettings,
   BatchQuarantineRecord,
@@ -284,6 +285,24 @@ export async function savePartClaim(
 export async function getAllPartClaims(): Promise<PartClaim[]> {
   const items = await listByPrefix<PartClaim>(CLAIM_PREFIX);
   return items.map((i) => i.value).filter((c): c is PartClaim => Boolean(c?.issueKey));
+}
+
+// ---------------------------------------------------------------------------
+// AI-suggested drafts (separate from claims; never read by the gate)
+// ---------------------------------------------------------------------------
+
+const draftKey = (issueKey: string) => `partgate:draft:${normalizeCode(issueKey)}`;
+
+export async function getDraft(issueKey: string): Promise<PartClaimDraft | null> {
+  return (await kvs.get<PartClaimDraft>(draftKey(issueKey))) ?? null;
+}
+
+export async function saveDraft(draft: PartClaimDraft): Promise<void> {
+  await kvs.set(draftKey(draft.issueKey), { ...draft, issueKey: normalizeCode(draft.issueKey) });
+}
+
+export async function deleteDraft(issueKey: string): Promise<void> {
+  await kvs.delete(draftKey(issueKey));
 }
 
 // ---------------------------------------------------------------------------
