@@ -216,3 +216,109 @@ export function buildAuditEvidencePack(
     receipts: chain,
   };
 }
+
+/**
+ * A portable proof that one repair receipt is committed in the hash chain, without revealing any
+ * other repair's details. It carries the full receipt plus only the hash links after it, so a third
+ * party (an airline, OEM, or auditor) can recompute every link up to the chain head offline.
+ */
+export interface ReceiptProofLink {
+  sequenceNumber: number;
+  previousReceiptHash: string;
+  payloadSha256: string;
+  chainHash: string;
+}
+
+export interface ReceiptProof {
+  kind: 'partgate-receipt-proof';
+  schemaVersion: '1.0';
+  generatedAt: string;
+  siteLabel?: string;
+  receipt: ChainedReceipt;
+  subsequentLinks: ReceiptProofLink[];
+  headChainHash: string;
+  chainLength: number;
+}
+
+export interface ReceiptProofVerification {
+  valid: boolean;
+  issueKey: string;
+  sequenceNumber: number;
+  headChainHash: string;
+  linksChecked: number;
+  errors: string[];
+}
+
+export function buildReceiptProof(
+  chain: ChainedReceipt[],
+  issueKey: string,
+  siteLabel?: string,
+  generatedAt: string = new Date().toISOString()
+): ReceiptProof | null {
+  const key = issueKey.trim().toUpperCase();
+  // The latest receipt for the issue is the one that matters for a re-closed repair.
+  const receipt = [...chain].reverse().find((r) => r.payload.issueKey === key);
+  if (!receipt) return null;
+  const subsequentLinks = chain
+    .filter((r) => r.sequenceNumber > receipt.sequenceNumber)
+    .sort((a, b) => a.sequenceNumber - b.sequenceNumber)
+    .map((r) => ({
+      sequenceNumber: r.sequenceNumber,
+      previousReceiptHash: r.previousReceiptHash,
+      payloadSha256: r.sha256,
+      chainHash: r.chainHash,
+    }));
+  const head = chain.length > 0 ? chain[chain.length - 1].chainHash : GENESIS_HASH;
+  return {
+    kind: 'partgate-receipt-proof',
+    schemaVersion: '1.0',
+    generatedAt,
+    siteLabel,
+    receipt,
+    subsequentLinks,
+    headChainHash: head,
+    chainLength: chain.length,
+  };
+}
+
+/** Mirrors verifyReceiptProof in scripts/verify-pack.mjs. */
+export function verifyReceiptProof(proof: ReceiptProof): ReceiptProofVerification {
+  const errors: string[] = [];
+  const r = proof?.receipt;
+  if (!r?.payload) {
+    return { valid: false, issueKey: '', sequenceNumber: 0, headChainHash: '', linksChecked: 0, errors: ['Proof has no receipt.'] };
+  }
+
+  if (!verifyReceipt(r)) errors.push('Receipt payload does not match its SHA-256 digest.');
+  if (computeChainLinkHash(r.sequenceNumber, r.previousReceiptHash, r.sha256) !== r.chainHash) {
+    errors.push(`Receipt chain hash for #${r.sequenceNumber} does not recompute.`);
+  }
+
+  let prevHash = r.chainHash;
+  let prevSeq = r.sequenceNumber;
+  for (const link of proof.subsequentLinks ?? []) {
+    if (link.sequenceNumber !== prevSeq + 1) {
+      errors.push(`Sequence gap after #${prevSeq} (got #${link.sequenceNumber}).`);
+    }
+    if (link.previousReceiptHash !== prevHash) {
+      errors.push(`Link #${link.sequenceNumber} does not point to the previous chain hash.`);
+    }
+    if (computeChainLinkHash(link.sequenceNumber, link.previousReceiptHash, link.payloadSha256) !== link.chainHash) {
+      errors.push(`Chain hash for #${link.sequenceNumber} does not recompute.`);
+    }
+    prevHash = link.chainHash;
+    prevSeq = link.sequenceNumber;
+  }
+
+  if (prevHash !== proof.headChainHash) errors.push('The recomputed chain does not end at the stated head hash.');
+  if (prevSeq !== proof.chainLength) errors.push(`Chain length ${proof.chainLength} does not match the last link #${prevSeq}.`);
+
+  return {
+    valid: errors.length === 0,
+    issueKey: r.payload.issueKey,
+    sequenceNumber: r.sequenceNumber,
+    headChainHash: proof.headChainHash,
+    linksChecked: (proof.subsequentLinks ?? []).length + 1,
+    errors,
+  };
+}

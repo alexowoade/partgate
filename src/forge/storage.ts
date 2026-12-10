@@ -391,6 +391,16 @@ export async function getWitnessCommentHash(issueKey: string): Promise<string | 
   return (await kvs.get<string>(witnessKey(issueKey))) ?? null;
 }
 
+const goalNotifyKey = (issueKey: string) => `partgate:goal-notify:${normalizeCode(issueKey)}`;
+
+export async function getGoalNotifyMarker(issueKey: string): Promise<string | null> {
+  return (await kvs.get<string>(goalNotifyKey(issueKey))) ?? null;
+}
+
+export async function saveGoalNotifyMarker(issueKey: string, marker: string): Promise<void> {
+  await kvs.set(goalNotifyKey(issueKey), marker);
+}
+
 export async function saveWitnessCommentHash(issueKey: string, hash: string): Promise<void> {
   await kvs.set(witnessKey(issueKey), hash);
 }

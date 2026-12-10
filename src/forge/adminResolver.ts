@@ -10,6 +10,7 @@ import {
   resolveCallerAccountId,
 } from './authz';
 import { seedDemo } from './seeder';
+import { getConnectorStatus, syncAll, syncRecallAdvisory } from './graphConnector';
 import {
   getQuarantinedBatches,
   getReceiptChain,
@@ -58,26 +59,62 @@ resolver.define('getAdminSummary', async () =>
   })
 );
 
-resolver.define('saveSettings', async ({ payload }) =>
+resolver.define('saveSettings', async ({ payload, context }) =>
   adminOnly(async () => {
     const group = clampText(payload?.approverGroupName, 255);
-    const rawKeys = String(payload?.monitoredProjectKeys ?? '')
-      .split(/[\s,]+/)
-      .filter(Boolean);
-    const keys: string[] = [];
-    for (const raw of rawKeys) {
-      const key = normalizeProjectKey(raw);
-      if (!key) return { error: `"${raw.slice(0, 20)}" is not a valid project key.` };
-      if (!keys.includes(key)) keys.push(key);
+    const parseKeys = (raw: unknown): string[] | { error: string } => {
+      const keys: string[] = [];
+      for (const part of String(raw ?? '').split(/[\s,]+/).filter(Boolean)) {
+        const key = normalizeProjectKey(part);
+        if (!key) return { error: `"${part.slice(0, 20)}" is not a valid project key.` };
+        if (!keys.includes(key)) keys.push(key);
+      }
+      return keys;
+    };
+    const monitored = parseKeys(payload?.monitoredProjectKeys);
+    if (!Array.isArray(monitored)) return monitored;
+    const publish = parseKeys(payload?.graphPublishProjectKeys);
+    if (!Array.isArray(publish)) return publish;
+
+    const previous = await getSettings();
+    const acknowledged = payload?.graphPublishAcknowledged === true;
+    if (publish.length > 0 && !acknowledged) {
+      return {
+        error:
+          'To publish receipts to Teamwork Graph, confirm that everyone on this site may see them in Rovo Search and Chat.',
+      };
     }
+    const sameProjects =
+      publish.length === (previous.graphPublishProjectKeys ?? []).length &&
+      publish.every((k) => (previous.graphPublishProjectKeys ?? []).includes(k));
+
     const settings: AppSettings = {
       ...(group ? { approverGroupName: group } : {}),
-      ...(keys.length > 0 ? { monitoredProjectKeys: keys } : {}),
+      ...(monitored.length > 0 ? { monitoredProjectKeys: monitored } : {}),
+      ...(publish.length > 0
+        ? {
+            graphPublishProjectKeys: publish,
+            graphPublishAcknowledgedBy:
+              sameProjects && previous.graphPublishAcknowledgedBy
+                ? previous.graphPublishAcknowledgedBy
+                : await resolveCallerAccountId(context),
+            graphPublishAcknowledgedAt:
+              sameProjects && previous.graphPublishAcknowledgedAt
+                ? previous.graphPublishAcknowledgedAt
+                : new Date().toISOString(),
+          }
+        : {}),
     };
     await saveSettings(settings);
-    return { saved: true, settings };
+    // Mirror the change: publish newly opted-in projects, remove opted-out ones.
+    const graphSync = await syncAll();
+    return { saved: true, settings, graphSync };
   })
 );
+
+resolver.define('getConnectorStatus', async () => adminOnly(async () => getConnectorStatus()));
+
+resolver.define('syncGraphConnector', async () => adminOnly(async () => syncAll()));
 
 resolver.define('upsertSupplier', async ({ payload }) =>
   adminOnly(async () => {
@@ -97,7 +134,8 @@ resolver.define('upsertSupplier', async ({ payload }) =>
       status,
       ...(reason ? { reason } : {}),
     });
-    return { saved: true, supplier };
+    const graphSync = await syncRecallAdvisory({ type: 'SUPPLIER', value: supplierId });
+    return { saved: true, supplier, graphSync };
   })
 );
 

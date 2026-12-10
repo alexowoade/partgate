@@ -10,6 +10,7 @@ import {
   lockSerialInLedger,
 } from './storage';
 import { stampVerificationCertificate } from './witness';
+import { publishReceipt } from './graphConnector';
 
 interface ValidatorEvent {
   issue?: {
@@ -90,6 +91,10 @@ export async function run(event: ValidatorEvent): Promise<ValidatorResult> {
 
     const chained = reuse ?? (await appendChainedReceipt(evaluation.receipt));
     await stampVerificationCertificate(issueKey, chained);
+    if (!reuse) {
+      // Best effort and non-throwing: the close never depends on Teamwork Graph.
+      await publishReceipt(chained);
+    }
 
     return { result: true };
   } catch (err: unknown) {

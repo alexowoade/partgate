@@ -91,7 +91,7 @@ async function handleGraph(query: string, variables: Record<string, unknown>, op
   jira.graphCalls.push({ operationName, variables });
   const field = /\{\s*(\w+)\(/.exec(query)?.[1] ?? '';
   const errors = jira.graphErrors[field];
-  if (errors?.length && /displayName/.test(query)) {
+  if (errors?.length && /displayName|owner \{/.test(query)) {
     return respond(200, { data: { [field]: null }, errors: errors.map((message) => ({ message })) });
   }
   const pages = jira.graph[field] ?? [[]];

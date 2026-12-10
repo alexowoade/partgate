@@ -1,7 +1,7 @@
 import Resolver from '@forge/resolver';
 import { applyApproval, claimContentChanged, isApprovalCurrent } from '../core/approval';
 import { evaluatePartGate } from '../core/gate';
-import { verifyReceipt } from '../core/receipt';
+import { buildReceiptProof, verifyReceipt, verifyReceiptProof } from '../core/receipt';
 import type { PartClaim } from '../core/types';
 import { normalizeIssueKey, validateClaimInput } from '../core/validation';
 import {
@@ -15,6 +15,7 @@ import {
   getGateContext,
   getPartClaim,
   getRecallTicket,
+  getReceiptChain,
   getSettings,
   getStoredReceipt,
   savePartClaim,
@@ -235,6 +236,15 @@ resolver.define('signOffClaim', async ({ payload, context }) =>
       await getGateContext()
     );
     return { claim, evaluation };
+  })
+);
+
+resolver.define('exportReceiptProof', async ({ context }) =>
+  handled(async () => {
+    const issueKey = issueKeyFrom(context);
+    const proof = buildReceiptProof(await getReceiptChain(), issueKey, `PartGate receipt proof for ${issueKey}`);
+    if (!proof) return { error: 'This repair has no verified receipt yet.' };
+    return { verification: verifyReceiptProof(proof), json: JSON.stringify(proof, null, 2) };
   })
 );
 

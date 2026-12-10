@@ -51,6 +51,7 @@ export interface TwgEdge {
     displayName?: string;
     url?: string;
     archived?: boolean;
+    owner?: { __typename?: string; id?: string } | null;
   };
 }
 

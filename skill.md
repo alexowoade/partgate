@@ -1,6 +1,6 @@
 # PartGate MCP tools
 
-PartGate exposes 8 tools through the `partgate-mcp` Rovo MCP server and the PartGate Investigator agent. The full agent procedure lives in [skills/partgate-compliance/SKILL.md](skills/partgate-compliance/SKILL.md), which is deployed as a `rovo:skill`.
+PartGate exposes 10 tools through the `partgate-mcp` Rovo MCP server and the PartGate Investigator agent. The full agent procedure lives in [skills/partgate-compliance/SKILL.md](skills/partgate-compliance/SKILL.md), which is deployed as a `rovo:skill`.
 
 ## Security boundary
 PartGate enforces closure with a deterministic Jira workflow validator. Agents can investigate, stage claims, and draft escalations. They **cannot** approve repairs, sign off, clear quarantines, or bypass the validator.
@@ -22,6 +22,8 @@ PartGate enforces closure with a deterministic Jira workflow validator. Agents c
 | `preview-recall-blast-radius` | `targetType` (BATCH or SUPPLIER), `targetValue`, `reason?` | Browse (filters results) | Read-only. Closed recalls versus open blocked repairs. |
 | `verify-receipt-chain` | none | Any user | Read-only. Recomputes every SHA-256 link from GENESIS. |
 | `draft-escalation` | `issueKey`, `summary` | Browse + Add Comments | Posts an advisory comment as the caller. |
+| `simulate-gate` | `partNumber`, `serialNumber`, `supplierId`, `batchCode?`, `lotExpiryDate?`, `evaluationDate?` | Any user (hides issue keys from unbrowsable projects) | Read-only pre-purchase check of the part rules. Saves nothing. |
+| `get-receipt-proof` | `issueKey` | Browse | Read-only. Portable proof of one repair's receipt for offline verification by outsiders. |
 
 ## Failure codes
 `NO_CLAIM_LOGGED`, `INVALID_CLAIM_FIELDS`, `DUPLICATE_SERIAL`, `UNKNOWN_SUPPLIER`, `FLAGGED_SUPPLIER`, `QUARANTINED_BATCH`, `EXPIRED_PART_LOT`, `MISSING_SECOND_APPROVER`, `SELF_APPROVAL_FORBIDDEN`, `STALE_APPROVAL`. See [failure-codes.md](skills/partgate-compliance/references/failure-codes.md) for what each means and the human action it requires.

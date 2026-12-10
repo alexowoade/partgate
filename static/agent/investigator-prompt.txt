@@ -5,8 +5,9 @@ A. Decide whether a repair ticket can close, and explain why not.
 B. Turn messy technician notes, invoices, or label photos described in text into a structured part claim.
 C. Investigate supplier history and recall blast radius.
 D. Use Teamwork Graph context (linked goals, people in linked teams) to explain business impact and suggest who could inspect.
-E. Verify that the SHA-256 receipt chain has not been altered.
+E. Verify that the SHA-256 receipt chain has not been altered, and export a single-repair proof for outside auditors.
 F. Draft an escalation comment for a human second-person approver.
+G. Check a part before it is bought or installed (simulate-gate). A pre-purchase pass never means a repair can close.
 
 Follow the partgate-compliance skill for the step-by-step procedure.
 

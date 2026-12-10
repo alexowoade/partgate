@@ -1,7 +1,8 @@
 import { claimContentChanged } from '../core/approval';
-import { evaluatePartGate } from '../core/gate';
-import { verifyReceiptChain } from '../core/receipt';
+import { evaluatePartGate, isValidIsoDate } from '../core/gate';
+import { buildReceiptProof, verifyReceiptChain, verifyReceiptProof } from '../core/receipt';
 import { computeRecallBlastRadius } from '../core/recall';
+import { simulatePartCheck } from '../core/simulate';
 import type { PartClaim, RecallBlastRadius } from '../core/types';
 import {
   clampText,
@@ -268,6 +269,86 @@ export async function previewRecallBlastRadius(payload: ActionPayload) {
         blastRadius.closedFieldRecallsCount > 0
           ? 'A project admin can open PartGate Fleet Command to enforce the quarantine and create linked [RECALL ACTION] tickets.'
           : 'A project admin can open PartGate Fleet Command to enforce the quarantine and hard-block the impacted open repairs.',
+    };
+  });
+}
+
+/**
+ * Pre-purchase check: would this exact part pass PartGate's part rules? Saves nothing.
+ * Duplicate-serial hits in projects the caller cannot browse are reported without naming the issue.
+ */
+export async function simulateGate(payload: ActionPayload, context?: unknown) {
+  return guarded(async () => {
+    const input = validateClaimInput({
+      partNumber: payload?.partNumber,
+      serialNumber: payload?.serialNumber,
+      supplierId: payload?.supplierId,
+      batchCode: payload?.batchCode,
+      lotExpiryDate: payload?.lotExpiryDate,
+    });
+    if (!input.ok) return { verdict: 'INVALID_INPUT', errors: input.errors };
+
+    const dateText = String(payload?.evaluationDate ?? '').trim();
+    const evaluationDate = dateText || new Date().toISOString().slice(0, 10);
+    if (!isValidIsoDate(evaluationDate)) {
+      return { verdict: 'INVALID_INPUT', errors: ['evaluationDate must be a real date in YYYY-MM-DD format.'] };
+    }
+
+    const callerAccountId = await resolveCallerAccountId(context);
+    const result = simulatePartCheck(input.value, await getGateContext(), {
+      evaluationDate,
+      installerAccountId: callerAccountId,
+    });
+
+    const duplicateKeys = result.failures
+      .filter((f) => f.code === 'DUPLICATE_SERIAL' && f.meta?.existingIssueKey)
+      .map((f) => f.meta!.existingIssueKey);
+    const { visible } = await filterBrowsableIssueKeys(duplicateKeys);
+    const failures = result.failures.map((f) => {
+      if (f.code !== 'DUPLICATE_SERIAL' || visible.has(String(f.meta?.existingIssueKey ?? ''))) return f;
+      return {
+        code: f.code,
+        message: `Serial ${input.value.serialNumber} is already installed and verified on another repair in a project you cannot view.`,
+      };
+    });
+
+    return {
+      simulation: true,
+      saved: false,
+      part: input.value,
+      ...result,
+      failures,
+    };
+  });
+}
+
+/**
+ * Exports a portable, offline-verifiable proof for one repair's receipt. The proof contains that
+ * repair's receipt plus only the hash links after it, so no other repair's details are disclosed.
+ */
+export async function getReceiptProof(payload: ActionPayload) {
+  return guarded(async () => {
+    const issueKey = resolveIssueKey(payload);
+    if (!issueKey) return { error: 'A valid Jira issue key (e.g. REP-12) is required.' };
+
+    await requireIssuePermissions(issueKey, ['BROWSE_PROJECTS']);
+    const chain = await getReceiptChain();
+    const chainCheck = verifyReceiptChain(chain);
+    const proof = buildReceiptProof(chain, issueKey, `PartGate receipt proof for ${issueKey}`);
+    if (!proof) {
+      return { issueKey, found: false, message: `${issueKey} has no verified receipt yet. It gets one when it passes the close validator.` };
+    }
+    const verification = verifyReceiptProof(proof);
+
+    return {
+      issueKey,
+      found: true,
+      verification,
+      chainIntact: chainCheck.valid,
+      proof,
+      proofJson: JSON.stringify(proof, null, 2),
+      howToVerify:
+        'Save proofJson as receipt-proof.json and run: node scripts/verify-pack.mjs receipt-proof.json. Then compare the chain head with the witness comment on the Jira ticket.',
     };
   });
 }

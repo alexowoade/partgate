@@ -24,6 +24,7 @@ import {
 } from './authz';
 import { addComment, createIssue, doc, linkRelates, paragraph, resolveIssueType, strong } from './jira';
 import { cloudIdFromContext, getGoalsAtRisk, scanProjectCoverage } from './graphContext';
+import { syncRecallAdvisory } from './graphConnector';
 import { seedDemo } from './seeder';
 import {
   getAllPartClaims,
@@ -31,6 +32,8 @@ import {
   getQuarantinedBatches,
   getReceiptChain,
   getRecallTicketKeys,
+  getGoalNotifyMarker,
+  saveGoalNotifyMarker,
   getSerialLedger,
   getStoredReceipt,
   getSuppliers,
@@ -198,6 +201,7 @@ resolver.define('runRecallAnalysis', async ({ payload, context }) =>
           reason,
         });
       }
+      await syncRecallAdvisory({ type: targetType, value: targetValue });
     }
 
     return {
@@ -221,6 +225,7 @@ resolver.define('clearBatchQuarantine', async ({ payload, context }) =>
       reason: `Cleared in Fleet Command by ${caller} on ${new Date().toISOString().slice(0, 10)}`,
       quarantinedAt: existing?.quarantinedAt ?? new Date().toISOString(),
     });
+    await syncRecallAdvisory({ type: 'BATCH', value: batchCode });
     return { cleared: true, batchCode };
   })
 );
@@ -329,6 +334,57 @@ resolver.define('getGoalsAtRisk', async ({ payload, context }) =>
     const { targetType, targetValue, reason } = parseTarget(payload);
     const blast = await visibleBlastRadius(targetType, targetValue, reason);
     return getGoalsAtRisk({ cloudId, issueKeys: blast.impactedItems.map((i) => i.issueKey), limit: 10 });
+  })
+);
+
+resolver.define('notifyGoalOwners', async ({ payload, context }) =>
+  handled(async () => {
+    await requireProjectAdmin(projectKeyFrom(context));
+    const cloudId = cloudIdFromContext(context);
+    if (!cloudId) return { error: 'Site context is incomplete; the goal lookup was skipped.' };
+    const { targetType, targetValue, reason } = parseTarget(payload);
+    const blast = await visibleBlastRadius(targetType, targetValue, reason);
+    const { goals } = await getGoalsAtRisk({ cloudId, issueKeys: blast.impactedItems.map((i) => i.issueKey), limit: 10 });
+
+    // One comment per impacted repair, @mentioning the owners of the goals linked to that repair.
+    const ownersByIssue = new Map<string, Map<string, string[]>>();
+    for (const goal of goals) {
+      if (!goal.ownerAccountId) continue;
+      for (const issueKey of goal.issueKeys) {
+        const owners = ownersByIssue.get(issueKey) ?? new Map<string, string[]>();
+        owners.set(goal.ownerAccountId, [...(owners.get(goal.ownerAccountId) ?? []), goal.key || goal.name]);
+        ownersByIssue.set(issueKey, owners);
+      }
+    }
+
+    const notified: Array<{ issueKey: string; ownerAccountIds: string[] }> = [];
+    const skipped: string[] = [];
+    const errors: string[] = [];
+    for (const [issueKey, owners] of ownersByIssue) {
+      const marker = `${targetType}:${targetValue}:${Array.from(owners.keys()).sort().join(',')}`;
+      if ((await getGoalNotifyMarker(issueKey)) === marker) {
+        skipped.push(issueKey);
+        continue;
+      }
+      const content: unknown[] = [{ type: 'text', text: 'PartGate recall alert for goal owners: ', marks: [{ type: 'strong' }] }];
+      for (const [ownerAccountId, goalKeys] of owners) {
+        content.push({ type: 'mention', attrs: { id: ownerAccountId } }, { type: 'text', text: ` (${goalKeys.join(', ')}) ` });
+      }
+      content.push({
+        type: 'text',
+        text: `this repair is impacted by the ${targetType.toLowerCase()} recall of ${targetValue} (${reason}), so the linked goal is at risk.`,
+      });
+      const res = await addComment('user', issueKey, doc({ type: 'paragraph', content }));
+      if (res.ok) {
+        await saveGoalNotifyMarker(issueKey, marker);
+        notified.push({ issueKey, ownerAccountIds: Array.from(owners.keys()) });
+      } else {
+        errors.push(`${issueKey}: ${res.error}`);
+      }
+    }
+
+    const goalsWithoutOwner = goals.filter((g) => !g.ownerAccountId).map((g) => g.key || g.name);
+    return { notified, skipped, goalsWithoutOwner, errors };
   })
 );
 

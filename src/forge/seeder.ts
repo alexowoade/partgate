@@ -11,6 +11,7 @@ import {
   upsertSuppliers,
 } from './storage';
 import { stampVerificationCertificate } from './witness';
+import { syncAll } from './graphConnector';
 
 /**
  * One guided demo scenario, shared by the admin page and Fleet Command.
@@ -246,6 +247,11 @@ export async function seedDemo(options: {
   }
 
   const k = (i: number) => createdIssues[i]?.key ?? '(not created)';
+
+  // Mirror the new receipt and the flagged-supplier advisory into Teamwork Graph if the connector is on.
+  const graphSync = await syncAll();
+  if (graphSync.published > 0) logs.push(`Published ${graphSync.published} document(s) to Teamwork Graph.`);
+  if (graphSync.errors.length > 0) logs.push(`Teamwork Graph sync notes: ${graphSync.errors.join(' | ')}`);
   const demoGuide = [
     `1. Open ${k(1)} and ${k(2)}: the PartGate panel shows the exact blockers. Try to close them and the workflow validator refuses.`,
     `2. Open ${k(4)} and click Sign Off: PartGate refuses because you are the installer (four-eyes rule).`,

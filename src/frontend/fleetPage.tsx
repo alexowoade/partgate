@@ -22,6 +22,7 @@ import ForgeReconciler, {
   Text,
   Textfield,
   Link,
+  User,
 } from '@forge/react';
 import { invoke, rovo } from '@forge/bridge';
 
@@ -53,11 +54,13 @@ const FleetCommandApp = () => {
   const [status, setStatus] = useState<{ tone: 'information' | 'error' | 'success'; text: string } | null>(null);
   const [pending, setPending] = useState<PendingConfirm | null>(null);
   const [goalsAtRisk, setGoalsAtRisk] = useState<any>(null);
+  const [notifyResult, setNotifyResult] = useState<any>(null);
   const [coverage, setCoverage] = useState<any>(null);
   const [rovoEnabled, setRovoEnabled] = useState(false);
 
   const loadGoalsAtRisk = async (type: Target, value: string, why: string) => {
     setGoalsAtRisk({ loading: true });
+    setNotifyResult(null);
     try {
       const res: any = await invoke('getGoalsAtRisk', { targetType: type, targetValue: value, reason: why });
       setGoalsAtRisk(res?.error ? { goals: [], errors: [res.error] } : res);
@@ -165,6 +168,11 @@ const FleetCommandApp = () => {
   const onScanCoverage = () =>
     run(async () => {
       setCoverage(await call('getCoverageGaps'));
+    });
+
+  const onNotifyGoalOwners = () =>
+    run(async () => {
+      setNotifyResult(await call('notifyGoalOwners', { targetType, targetValue, reason }));
     });
 
   const onClearBatch = (batchCode: string) =>
@@ -590,12 +598,38 @@ const FleetCommandApp = () => {
                 <Text>Finding company goals linked to the impacted repairs...</Text>
               </Inline>
             ) : goalsAtRisk.goals?.length > 0 ? (
-              goalsAtRisk.goals.map((g: any) => (
-                <Inline key={g.id} space="space.100" alignBlock="center" shouldWrap>
-                  {g.url ? <Link href={g.url} openNewTab>{`${g.key ? `${g.key}: ` : ''}${g.name}`}</Link> : <Text>{g.name}</Text>}
-                  <Text>via {g.issueKeys.join(', ')}</Text>
-                </Inline>
-              ))
+              <>
+                {goalsAtRisk.goals.map((g: any) => (
+                  <Inline key={g.id} space="space.100" alignBlock="center" shouldWrap>
+                    {g.url ? <Link href={g.url} openNewTab>{`${g.key ? `${g.key}: ` : ''}${g.name}`}</Link> : <Text>{g.name}</Text>}
+                    <Text>via {g.issueKeys.join(', ')}</Text>
+                    {g.ownerAccountId ? (
+                      <Inline space="space.050" alignBlock="center">
+                        <Text>Owner:</Text>
+                        <User accountId={g.ownerAccountId} />
+                      </Inline>
+                    ) : (
+                      <Text>Owner unknown</Text>
+                    )}
+                  </Inline>
+                ))}
+                {admin && goalsAtRisk.goals.some((g: any) => g.ownerAccountId) && (
+                  <Box>
+                    <Button appearance="warning" isDisabled={busy} onClick={onNotifyGoalOwners}>
+                      Notify goal owners
+                    </Button>
+                  </Box>
+                )}
+                {notifyResult && (
+                  <Text>
+                    {notifyResult.notified?.length > 0
+                      ? `Posted alerts on ${notifyResult.notified.map((n: any) => n.issueKey).join(', ')}.`
+                      : 'No new alerts were needed.'}
+                    {notifyResult.skipped?.length > 0 ? ` Already notified: ${notifyResult.skipped.join(', ')}.` : ''}
+                    {notifyResult.errors?.length > 0 ? ` Errors: ${notifyResult.errors.join(' | ')}` : ''}
+                  </Text>
+                )}
+              </>
             ) : (
               <Text>
                 None of the {goalsAtRisk.scanned ?? 0} impacted repair(s) checked are linked to a goal.

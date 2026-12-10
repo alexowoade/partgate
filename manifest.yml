@@ -40,6 +40,22 @@ modules:
         - avi:jira:created:issue
         - avi:jira:updated:issue
 
+  graph:connector:
+    - key: partgate-connector
+      name: PartGate
+      icons:
+        light: resource:static-assets;icons/partgate.svg
+        dark: resource:static-assets;icons/partgate.svg
+      objectTypes:
+        - atlassian:document
+      capabilities:
+        replicatesPermissions: false
+        syncFidelity: mirror
+        supportsIncrementalSync: true
+      datasource:
+        onConnectionChange:
+          function: twg-conn-fn
+
   rovo:agent:
     - key: partgate-investigator
       name: PartGate Investigator
@@ -64,6 +80,8 @@ modules:
         - draft-escalation
         - preview-recall-blast-radius
         - verify-receipt-chain
+        - simulate-gate
+        - get-receipt-proof
 
   rovo:mcp:
     - key: partgate-mcp
@@ -77,6 +95,8 @@ modules:
         - draft-escalation
         - preview-recall-blast-radius
         - verify-receipt-chain
+        - simulate-gate
+        - get-receipt-proof
 
   rovo:skill:
     - key: partgate-compliance-skill
@@ -92,6 +112,8 @@ modules:
           - draft-escalation
           - preview-recall-blast-radius
           - verify-receipt-chain
+          - simulate-gate
+          - get-receipt-proof
 
   action:
     - key: check-part-gate
@@ -224,6 +246,55 @@ modules:
       actionVerb: GET
       description: Recomputes every SHA-256 payload digest and chain link from GENESIS across the PartGate receipt ledger to confirm nothing was altered or deleted. Read-only.
 
+    - key: simulate-gate
+      name: Simulate Part Gate
+      function: act-sim-fn
+      actionVerb: GET
+      description: Pre-purchase check. Tests whether a specific part (part number, serial, supplier, batch, lot expiry) would pass PartGate's part rules on a given date, without saving anything. Sign-off rules are skipped.
+      inputs:
+        partNumber:
+          title: Part Number
+          type: string
+          required: true
+          description: Part number exactly as on the label or quote
+        serialNumber:
+          title: Serial Number
+          type: string
+          required: true
+          description: Serial number of the specific unit being considered
+        supplierId:
+          title: Supplier ID
+          type: string
+          required: true
+          description: Supplier identifier (e.g., SUP-OEM-01)
+        batchCode:
+          title: Batch Code
+          type: string
+          required: false
+          description: Optional manufacturing batch code
+        lotExpiryDate:
+          title: Lot Expiry Date
+          type: string
+          required: false
+          description: Optional lot expiry date in YYYY-MM-DD format
+        evaluationDate:
+          title: Planned Install Date
+          type: string
+          required: false
+          description: Date to evaluate expiry against, in YYYY-MM-DD format. Defaults to today.
+
+    - key: get-receipt-proof
+      name: Get Receipt Proof
+      function: act-proof-fn
+      actionVerb: GET
+      description: Exports a portable proof that one repair's SHA-256 receipt is committed in PartGate's hash chain, containing only that receipt plus later hash links, for an external auditor to verify offline.
+      inputs:
+        issueKey:
+          title: Issue Key
+          type: string
+          required: true
+          description: Jira issue key of a verified repair (e.g., REP-1). Defaults to the issue being viewed.
+
   function:
     - key: val-fn
       handler: forge/validator.run
@@ -237,6 +308,12 @@ modules:
       handler: forge/issueTrigger.run
     - key: act-check-fn
       handler: forge/actions.checkPartGate
+    - key: act-sim-fn
+      handler: forge/actions.simulateGate
+    - key: act-proof-fn
+      handler: forge/actions.getReceiptProof
+    - key: twg-conn-fn
+      handler: forge/graphConnector.onConnectionChange
     - key: act-context-fn
       handler: forge/actions.getRepairContext
     - key: act-hist-fn
@@ -265,6 +342,9 @@ resources:
 permissions:
   scopes:
     - storage:app
+    - write:object:jira
+    - read:object:jira
+    - delete:object:jira
     - read:jira-work
     - write:jira-work
     - read:jira-user

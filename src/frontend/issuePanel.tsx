@@ -3,6 +3,7 @@ import ForgeReconciler, {
   Badge,
   Box,
   Button,
+  CodeBlock,
   DatePicker,
   DynamicTable,
   Heading,
@@ -44,6 +45,7 @@ const App = () => {
   const [repairContext, setRepairContext] = useState<any>(null);
   const [contextLoading, setContextLoading] = useState(false);
   const [rovoEnabled, setRovoEnabled] = useState(false);
+  const [proof, setProof] = useState<any>(null);
 
   const loadRepairContext = async () => {
     setContextLoading(true);
@@ -166,6 +168,16 @@ const App = () => {
     runAction(async () => {
       const res: any = await invoke('verifyStoredReceipt');
       setVerifyMsg(res?.error ?? res?.message ?? null);
+    });
+
+  const onExportProof = () =>
+    runAction(async () => {
+      const res: any = await invoke('exportReceiptProof');
+      if (res?.error) {
+        setNotice({ tone: 'error', title: 'No proof available', lines: [res.error] });
+        return;
+      }
+      setProof(res);
     });
 
   const onRequestSignOff = (accountId: string) =>
@@ -329,12 +341,24 @@ const App = () => {
                 Chain #{receipt.sequenceNumber} | Chain hash: {receipt.chainHash}
               </Text>
             )}
-            <Box>
+            <Inline space="space.100" shouldWrap>
               <Button appearance="subtle" onClick={onVerify} isDisabled={busy}>
                 Re-verify receipt hash
               </Button>
-            </Box>
+              <Button appearance="subtle" onClick={onExportProof} isDisabled={busy}>
+                Export proof for an auditor
+              </Button>
+            </Inline>
             {verifyMsg && <Text>{verifyMsg}</Text>}
+            {proof && (
+              <Stack space="space.100">
+                <Text>
+                  {proof.verification?.valid ? 'Proof verified.' : 'Proof failed verification.'} Save the JSON as
+                  receipt-proof.json and the recipient runs: node scripts/verify-pack.mjs receipt-proof.json
+                </Text>
+                <CodeBlock language="json" text={proof.json} showLineNumbers={false} />
+              </Stack>
+            )}
           </Stack>
         </SectionMessage>
       )}

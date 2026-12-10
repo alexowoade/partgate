@@ -12,7 +12,7 @@ PartGate is an Atlassian Forge app for maintenance, repair, and overhaul (MRO) t
 
 Every repair that passes gets a SHA-256 receipt appended to a hash chain. The receipt is also posted on the ticket as a witness comment, so any later rewrite of app storage is detectable. Auditors can verify an exported evidence pack offline with one command.
 
-The AI side (a Rovo agent, 8 MCP tools, and a Rovo skill) can investigate, extract part details from messy notes, find who could inspect a repair and which goals it puts at risk, and draft escalations. It **cannot** approve anything. The decision stays in deterministic code and with a human.
+The AI side (a Rovo agent, 10 MCP tools, and a Rovo skill) can investigate, extract part details from messy notes, find who could inspect a repair and which goals it puts at risk, and draft escalations. It **cannot** approve anything. The decision stays in deterministic code and with a human.
 
 ## Why it matters
 
@@ -28,7 +28,8 @@ Unapproved and counterfeit parts are a known safety problem in aviation and medi
 | Admin | `jira:adminPage` | Supplier directory, approver-group policy, trigger scope, guided demo. |
 | Early-warning trigger | `trigger` | Reads new and updated tickets, drafts a claim from the technician notes, and comments when it spots a risk before installation. |
 | PartGate Investigator | `rovo:agent` | Chat agent for investigation and escalation. Opens from a button on the issue panel and Fleet Command, and can run inside Jira automation rules. |
-| PartGate MCP Server | `rovo:mcp` | The same 8 tools for any MCP client and for customer-built Rovo agents. |
+| PartGate MCP Server | `rovo:mcp` | The same 10 tools for any MCP client and for customer-built Rovo agents, including a pre-purchase part check and a single-repair proof for outside auditors. |
+| PartGate connector | `graph:connector` | Publishes verified receipts and recall advisories into Teamwork Graph for Rovo Search and Chat. Off until an admin connects it. |
 | PartGate Compliance skill | `rovo:skill` | A SKILL.md procedure that tells any agent how to use the tools safely. The Investigator agent loads it too. |
 
 ## Teamwork Graph: connected context
@@ -38,11 +39,45 @@ PartGate uses Teamwork Graph to answer questions a parts check alone can't. All 
 | Question | Where | Curated query |
 | :--- | :--- | :--- |
 | Who could act as the independent second person? | Issue panel, `get-repair-context` tool | `atlassianTeamsBySpace` then `atlassianTeamMembers` (installer excluded). **Ask to inspect** @mentions them in a comment posted as you. |
-| Which company goals does this blocked repair, or this recall, put at risk? | Issue panel, Fleet Command blast radius, `get-repair-context` | `jiraWorkItemGoals` |
+| Which company goals does this blocked repair, or this recall, put at risk, and who owns them? | Issue panel, Fleet Command blast radius (**Notify goal owners** @mentions them on the impacted repairs), `get-repair-context` | `jiraWorkItemGoals` |
 | Which repairs in this project mention parts but have no PartGate claim, and so would skip the gate? | Fleet Command, **Scan project coverage** | `jiraSpaceWorkItems`, then the deterministic note parser |
 | Which of my repairs across projects are blocked? | Issue panel, `audit-repair-graph` tool | `atlassianUserReportedJiraWorkItems`, `atlassianUserAssignedJiraWorkItems` |
 
 To see suggestions and goals in the demo, link an Atlassian team to the project and link a goal to a demo ticket. Teamwork Graph returns empty results, not errors, when nothing is linked or a scope wasn't granted.
+
+PartGate also **writes** to Teamwork Graph through its connector, described next. Reading teams and goals and writing receipts and advisories closes the loop in both directions.
+
+## Teamwork Graph connector
+
+PartGate's `graph:connector` publishes its own records into Teamwork Graph, so Rovo Search, Rovo Chat, and any Rovo agent can answer "where is serial SN-1001 installed?" or "what does the BATCH-2026-Q4 recall affect?" without calling PartGate's tools. It needs no external service, so the app keeps no `external.fetch` permissions and stays Runs on Atlassian eligible.
+
+**Turn it on**
+1. Site admin: **Atlassian Administration > Apps > Sites > your site > Connected apps > PartGate > Connections**, then click **Connect**. There's no form to fill in.
+2. Jira admin: on **PartGate Admin & Demo**, list the projects whose receipts may be published, tick the visibility acknowledgement, and save. Then click **Sync now**.
+
+**Data scope.** Two kinds of Document objects:
+- *Verified repair receipt*, one per receipt in the hash chain: part number, serial, supplier, batch, lot expiry, verification time, payload SHA-256, and chain hashes. It links to its Jira work item (`issueIdOrKeys`) and points to `/browse/<key>`.
+- *Recall advisory*, one per active batch quarantine or flagged/suspended supplier: reason, date, counts, and the impacted repairs from published projects. It points to a Jira search for those repairs.
+
+Documents never contain account IDs, ticket summaries, or descriptions.
+
+**Permissions handling.** PartGate has no separate login to map users from, so every document is scoped to the Atlassian workspace: anyone on the site can find it. The connector declares `replicatesPermissions: false`. To keep project permissions intact, nothing is published from a project unless a Jira admin opts it in and acknowledges that visibility. Advisories only name repairs from opted-in projects.
+
+**Sync behaviour** (`syncFidelity: mirror`, `supportsIncrementalSync: true`):
+- Connecting runs a full sync.
+- Each new receipt is published when its repair closes.
+- Advisories update when a quarantine is enforced or cleared, or a supplier's status changes.
+- **Sync now** re-runs the full sync.
+
+Publishing never blocks a close or any other PartGate action. If Teamwork Graph is unavailable, the error is logged and the next sync catches up.
+
+**Data deletion.**
+- A cleared recall deletes its advisory.
+- Removing a project from the publish list deletes its receipts on the next sync.
+- Receipts are otherwise permanent, like the hash chain itself.
+- Disconnecting removes everything the connector ingested; Atlassian handles this automatically.
+
+**Customer controls:** the Connect/Disconnect button in Atlassian Administration, the per-project publish list, and **Sync now** on the PartGate admin page.
 
 ## Install and set up (about 5 minutes)
 
@@ -62,7 +97,7 @@ Optional settings on the admin page:
 
 ## Use the tools from other AI clients (optional)
 
-The 8 tools are available in three places, all backed by the same Forge functions and permission checks:
+The 10 tools are available in three places, all backed by the same Forge functions and permission checks:
 
 1. **PartGate Investigator**, the built-in Rovo agent.
 2. **Your own Rovo Studio agents:** in Rovo, choose **Create agent > Add tools > Connected apps > PartGate**.
@@ -104,12 +139,15 @@ Then open **Fleet Command**:
 1. Click **Quarantine and block fleet** for `BATCH-2026-Q4`. Ticket 1 becomes a critical field recall, and open repairs on that batch are blocked with `QUARANTINED_BATCH`. **Goals at risk** lists any goals linked to the impacted repairs.
 2. Click **Create linked recall tickets**. The new `[RECALL ACTION]` tickets can close without a part claim.
 3. Click **Scan project coverage** to find tickets that mention a part but were never logged in PartGate.
-4. Click **Run tamper-detection drill**. It changes one receipt in memory and shows the chain breaking at that exact sequence.
-5. Click **Export audit evidence pack**, copy the JSON into `audit-pack.json`, and run:
+4. Click **Notify goal owners** under Goals at risk to @mention the owners on the impacted repairs.
+5. Click **Run tamper-detection drill**. It changes one receipt in memory and shows the chain breaking at that exact sequence.
+6. Click **Export audit evidence pack**, copy the JSON into `audit-pack.json`, and run:
 
    ```bash
    node scripts/verify-pack.mjs audit-pack.json
    ```
+
+For a single repair, open its panel and click **Export proof for an auditor**, or call the `get-receipt-proof` tool. The proof contains that receipt plus only the later hash links, so an airline or OEM can verify it with the same command without seeing any other repair.
 
 ## Security model
 
@@ -175,7 +213,7 @@ The rules engine in `src/core` is pure TypeScript with no Forge imports, so ever
 
 ```bash
 npm install
-npm test            # 90 unit and integration tests (core rules, storage races, authorization, Teamwork Graph, demo)
+npm test            # 105 unit and integration tests (core rules, storage races, authorization, Teamwork Graph read and write, MCP tools, demo)
 npm run typecheck
 npm run lint        # forge lint
 forge deploy && forge install

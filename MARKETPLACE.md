@@ -66,8 +66,9 @@ PartGate is a compliance gate for maintenance, repair, and overhaul teams in avi
 - An issue panel to log parts, see blockers, sign off, and ask a qualified colleague to inspect
 - Fleet Command for recall blast radius, quarantine, linked recall tickets, and coverage gaps
 - A tamper-evident SHA-256 receipt chain, with witness comments on each closed ticket and an offline verifier for auditors
-- PartGate Investigator, a Rovo agent that explains blockers and drafts escalations, plus MCP tools for other AI clients
-- Teamwork Graph context: goals at risk and candidate inspectors from the teams linked to your project
+- PartGate Investigator, a Rovo agent that explains blockers and drafts escalations, plus MCP tools for other AI clients, including a pre-purchase part check and a single-repair proof for outside auditors
+- Teamwork Graph context: goals at risk (with one-click alerts to their owners) and candidate inspectors from the teams linked to your project
+- An optional Teamwork Graph connector that makes verified receipts and recall advisories searchable in Rovo Search and Chat
 
 *Trust and data*
 - Runs on Atlassian. PartGate makes no external network calls.
@@ -86,6 +87,7 @@ PartGate is a compliance gate for maintenance, repair, and overhaul teams in avi
 
 ## Privacy and security tab answers
 - **Data egress:** none. The app does not send data outside Atlassian.
+- **Teamwork Graph connector:** optional and off by default. When an admin connects it and opts projects in, receipts and recall advisories are written to the site's own Teamwork Graph, visible to everyone on the site. No account IDs or ticket text are included.
 - **Data stored:** part claim fields, Jira issue keys, Atlassian account IDs of installers and approvers, supplier and batch records, and SHA-256 receipts, all in Forge storage.
 - **End-user data:** only Atlassian account IDs. No names, emails, or ticket descriptions are stored.
 - **Data residency:** Forge storage, following the site's Atlassian data residency.

@@ -3,6 +3,7 @@ import ForgeReconciler, {
   Badge,
   Box,
   Button,
+  Checkbox,
   DynamicTable,
   Heading,
   Inline,
@@ -42,6 +43,19 @@ const App = () => {
   const [projectKey, setProjectKey] = useState('');
   const [seedResult, setSeedResult] = useState<any>(null);
 
+  const [graphPublishProjectKeys, setGraphPublishProjectKeys] = useState('');
+  const [graphAcknowledged, setGraphAcknowledged] = useState(false);
+  const [connector, setConnector] = useState<any>(null);
+
+  const loadConnector = async () => {
+    try {
+      const res: any = await invoke('getConnectorStatus');
+      setConnector(res?.error ? { error: res.error } : res);
+    } catch (err: any) {
+      setConnector({ error: err?.message || 'Could not read the connector status.' });
+    }
+  };
+
   const loadSummary = async () => {
     try {
       const data: any = await invoke('getAdminSummary');
@@ -53,6 +67,8 @@ const App = () => {
       setSummary(data);
       setApproverGroupName(data.settings?.approverGroupName ?? '');
       setMonitoredProjectKeys((data.settings?.monitoredProjectKeys ?? []).join(', '));
+      setGraphPublishProjectKeys((data.settings?.graphPublishProjectKeys ?? []).join(', '));
+      setGraphAcknowledged(Boolean(data.settings?.graphPublishAcknowledgedAt));
     } catch (err: any) {
       setLoadError(err?.message || 'Could not load PartGate settings.');
     }
@@ -60,6 +76,7 @@ const App = () => {
 
   useEffect(() => {
     loadSummary();
+    loadConnector();
   }, []);
 
   const run = async (fn: () => Promise<void>) => {
@@ -76,13 +93,47 @@ const App = () => {
 
   const onSaveSettings = () =>
     run(async () => {
-      const res: any = await invoke('saveSettings', { approverGroupName, monitoredProjectKeys });
+      const res: any = await invoke('saveSettings', {
+        approverGroupName,
+        monitoredProjectKeys,
+        graphPublishProjectKeys,
+        graphPublishAcknowledged: graphAcknowledged,
+      });
       if (res?.error) {
         setNotice({ tone: 'error', title: 'Settings not saved', lines: [res.error] });
         return;
       }
-      setNotice({ tone: 'success', title: 'Settings saved', lines: [] });
-      await loadSummary();
+      const sync = res.graphSync;
+      setNotice({
+        tone: sync?.errors?.length ? 'warning' : 'success',
+        title: 'Settings saved',
+        lines: sync?.skipped?.includes('NOT_CONNECTED')
+          ? []
+          : [
+              `Teamwork Graph: published ${sync?.published ?? 0}, removed ${sync?.deleted ?? 0}.`,
+              ...(sync?.errors ?? []),
+            ],
+      });
+      await Promise.all([loadSummary(), loadConnector()]);
+    });
+
+  const onSyncGraph = () =>
+    run(async () => {
+      const res: any = await invoke('syncGraphConnector');
+      if (res?.error) {
+        setNotice({ tone: 'error', title: 'Sync failed', lines: [res.error] });
+        return;
+      }
+      setNotice(
+        res.skipped?.includes('NOT_CONNECTED')
+          ? { tone: 'warning', title: 'Not connected yet', lines: ['Connect PartGate in Atlassian Administration first.'] }
+          : {
+              tone: res.errors?.length ? 'warning' : 'success',
+              title: 'Teamwork Graph sync finished',
+              lines: [`Published ${res.published}, removed ${res.deleted}.`, ...(res.errors ?? [])],
+            }
+      );
+      await loadConnector();
     });
 
   const onSaveSupplier = () =>
@@ -233,6 +284,55 @@ const App = () => {
             Save settings
           </Button>
         </Box>
+      </Stack>
+
+      <Stack space="space.150">
+        <Heading as="h3">Teamwork Graph connector</Heading>
+        <Text>
+          Publishes verified repair receipts and active recall advisories to Teamwork Graph, so anyone can ask Rovo
+          Search or Rovo Chat where a serial is installed or what a recall affects. Each receipt is linked to its Jira
+          work item.
+        </Text>
+        {connector?.error ? (
+          <Text>Status unavailable: {connector.error}</Text>
+        ) : connector ? (
+          <Inline space="space.100" shouldWrap alignBlock="center">
+            <Lozenge appearance={connector.connected ? 'success' : 'default'} isBold>
+              {connector.connected ? 'CONNECTED' : 'NOT CONNECTED'}
+            </Lozenge>
+            <Badge appearance="primary">Receipts published: {connector.publishedReceipts}</Badge>
+            <Badge appearance="important">Advisories published: {connector.publishedAdvisories}</Badge>
+          </Inline>
+        ) : (
+          <Spinner size="small" label="Loading" />
+        )}
+        {connector && !connector.connected && !connector.error && (
+          <Text>
+            To connect: Atlassian Administration, then Apps, then Sites, your site, Connected apps, PartGate, then the
+            Connections tab, and click Connect. Every other PartGate feature works without it.
+          </Text>
+        )}
+        <Label labelFor="pg-graph-projects">Projects whose receipts may be published (comma separated)</Label>
+        <Textfield
+          id="pg-graph-projects"
+          placeholder="e.g. REP"
+          value={graphPublishProjectKeys}
+          onChange={(e: any) => setGraphPublishProjectKeys(e?.target?.value ?? '')}
+        />
+        <Checkbox
+          value="ack"
+          isChecked={graphAcknowledged}
+          onChange={(e: any) => setGraphAcknowledged(Boolean(e?.target?.checked))}
+          label="I understand that published receipts are visible to everyone on this site in Rovo Search and Chat (part, serial, supplier, batch, dates, and receipt hashes; no names or ticket text)."
+        />
+        <Inline space="space.100">
+          <Button appearance="primary" onClick={onSaveSettings} isDisabled={busy}>
+            Save publishing settings
+          </Button>
+          <Button appearance="default" onClick={onSyncGraph} isDisabled={busy || !connector?.connected}>
+            Sync now
+          </Button>
+        </Inline>
       </Stack>
 
       <Stack space="space.150">

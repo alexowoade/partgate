@@ -50,6 +50,13 @@ export interface AppSettings {
   approverGroupName?: string;
   /** When non-empty, the zero-click trigger only auto-stages and warns in these projects. */
   monitoredProjectKeys?: string[];
+  /**
+   * Projects whose verified receipts may be published to Teamwork Graph. Published documents are
+   * visible to everyone on the site, so this is opt-in and must be acknowledged by a Jira admin.
+   */
+  graphPublishProjectKeys?: string[];
+  graphPublishAcknowledgedBy?: string;
+  graphPublishAcknowledgedAt?: string;
 }
 
 export interface RecallTicketRecord {

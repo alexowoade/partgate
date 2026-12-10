@@ -23,6 +23,9 @@ PartGate does not store names, email addresses, or ticket descriptions. Display 
 - Permission checks run as the signed-in user, so people only see repairs in projects they can already browse.
 - Comments created on a user's behalf (escalations and recall notices) and recall tickets are posted as that user. Witness certificates and early warnings are posted as the PartGate app.
 
+## Teamwork Graph connector (optional)
+If a site admin connects PartGate's Teamwork Graph connector **and** a Jira admin opts projects in, PartGate publishes verified repair receipts from those projects, and active recall advisories, to your site's Teamwork Graph. Published documents contain part numbers, serials, supplier IDs, batch codes, dates, and receipt hashes. They contain no account IDs, names, or ticket text, and are visible to everyone on the site through Rovo Search and Chat. Disconnecting the connector removes all published documents.
+
 ## Retention and deletion
 Uninstalling PartGate removes its access to your Jira site. Stored app data is retained and deleted under Atlassian Forge's standard data retention policy. Comments and tickets that PartGate created in Jira remain part of your Jira data.
 

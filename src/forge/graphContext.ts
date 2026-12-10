@@ -32,6 +32,7 @@ export interface LinkedGoal {
   key: string;
   name: string;
   url: string;
+  ownerAccountId?: string;
 }
 
 export interface CoverageGap {
@@ -91,10 +92,12 @@ query partgate_teamMembers($teamAri: ID!, $after: String) {
   }
 }`;
 
-const WORK_ITEM_GOALS_QUERY = `
+const workItemGoalsQuery = (withOwner: boolean) => `
 query partgate_workItemGoals($id: ID!, $after: String) {
   jiraWorkItemGoals(id: $id, first: 25, after: $after) {
-    edges { node { __typename ... on AtlassianGoal { id key name url archived } } }
+    edges { node { __typename ... on AtlassianGoal { id key name url archived${
+      withOwner ? ' owner { __typename ... on AtlassianUser { id } }' : ''
+    } } } }
     pageInfo { hasNextPage endCursor }
   }
 }`;
@@ -108,7 +111,7 @@ query partgate_spaceWorkItems($spaceAri: ID!, $after: String) {
 }`;
 
 const isUnknownFieldError = (errors: string[]) =>
-  errors.some((e) => /cannot query field|unknown field|displayName/i.test(e));
+  errors.some((e) => /cannot query field|unknown field|unknown type|displayName|owner/i.test(e));
 
 /**
  * People in the Atlassian teams linked to this project, excluding the installer.
@@ -157,22 +160,30 @@ export async function getSuggestedApprovers(options: {
   return { approvers: approvers.slice(0, MAX_SUGGESTED_APPROVERS), teamCount: teamNodes.length, errors };
 }
 
-/** Goals linked to a Jira work item, excluding archived ones. */
+/** Goals linked to a Jira work item, excluding archived ones. Owners are included when the schema allows. */
 export async function getLinkedGoals(options: {
   cloudId: string;
   issueId: string;
 }): Promise<{ goals: LinkedGoal[]; errors: string[] }> {
-  const res = await runPaginatedCuratedQuery(
-    WORK_ITEM_GOALS_QUERY,
-    'partgate_workItemGoals',
-    'jiraWorkItemGoals',
-    { id: issueAri(options.cloudId, options.issueId) },
-    1
-  );
+  const variables = { id: issueAri(options.cloudId, options.issueId) };
+  // The owner field's GraphQL shape is not documented; ask for it and fall back without it.
+  let res = await runPaginatedCuratedQuery(workItemGoalsQuery(true), 'partgate_workItemGoals', 'jiraWorkItemGoals', variables, 1);
+  if (isUnknownFieldError(res.errors)) {
+    res = await runPaginatedCuratedQuery(workItemGoalsQuery(false), 'partgate_workItemGoals', 'jiraWorkItemGoals', variables, 1);
+  }
   const goals = res.edges
     .map((e) => e.node)
     .filter((n) => n?.id && !n.archived)
-    .map((n) => ({ id: n!.id!, key: n!.key ?? '', name: n!.name ?? n!.key ?? 'Untitled goal', url: n!.url ?? '' }));
+    .map((n) => {
+      const ownerAccountId = accountIdFromUserAri(n!.owner?.id);
+      return {
+        id: n!.id!,
+        key: n!.key ?? '',
+        name: n!.name ?? n!.key ?? 'Untitled goal',
+        url: n!.url ?? '',
+        ...(ownerAccountId ? { ownerAccountId } : {}),
+      };
+    });
   return { goals, errors: res.errors };
 }
 
