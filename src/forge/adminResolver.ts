@@ -1,3 +1,4 @@
+import { getSitePublicKeyInfo } from './signingKey';
 import Resolver from '@forge/resolver';
 import { normalizeCode } from '../core/gate';
 import { verifyReceiptChain } from '../core/receipt';
@@ -39,12 +40,13 @@ async function adminOnly<T>(fn: () => Promise<T>): Promise<T | { error: string }
 
 resolver.define('getAdminSummary', async () =>
   adminOnly(async () => {
-    const [suppliers, ledger, batches, chain, settings] = await Promise.all([
+    const [suppliers, ledger, batches, chain, settings, signingKey] = await Promise.all([
       getSuppliers(),
       getSerialLedger(),
       getQuarantinedBatches(),
       getReceiptChain(),
       getSettings(),
+      getSitePublicKeyInfo(),
     ]);
     const verification = verifyReceiptChain(chain);
     return {
@@ -55,6 +57,7 @@ resolver.define('getAdminSummary', async () =>
       chainValid: verification.valid,
       suppliers: Object.values(suppliers).sort((a, b) => a.supplierId.localeCompare(b.supplierId)),
       settings,
+      signingKey,
     };
   })
 );

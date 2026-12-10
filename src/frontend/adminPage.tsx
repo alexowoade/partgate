@@ -4,6 +4,7 @@ import ForgeReconciler, {
   Box,
   Button,
   Checkbox,
+  CodeBlock,
   DynamicTable,
   Heading,
   Inline,
@@ -369,6 +370,19 @@ const App = () => {
           </Button>
         </Box>
       </Stack>
+      {summary?.signingKey && (
+        <Stack space="space.150">
+          <Heading as="h3">Cryptographic signing identity (Ed25519)</Heading>
+          <Text>
+            Receipts minted on this site are signed with a site-unique Ed25519 private key sealed in
+            Forge Secret Store (Key ID: {summary.signingKey.keyId}). Share this public key once with
+            airlines, OEMs, or regulators so they can verify exported proofs offline with:
+            node scripts/verify-pack.mjs proof.json --public-key shop.pem
+          </Text>
+          <CodeBlock text={summary.signingKey.publicKeyPem} />
+        </Stack>
+      )}
+
 
       <Stack space="space.150">
         <Heading as="h3">Guided demo</Heading>

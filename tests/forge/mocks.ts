@@ -40,6 +40,19 @@ function queryBuilder() {
 
 export const kvsModule = {
   kvs: {
+    async getSecret(key: string) {
+      await tick();
+      return clone(store.get(`__secret__:${key}`));
+    },
+    async setSecret(key: string, value: unknown, options?: { keyPolicy?: string }) {
+      await tick();
+      const fullKey = `__secret__:${key}`;
+      if (options?.keyPolicy === 'FAIL_IF_EXISTS' && store.has(fullKey)) {
+        throw new Error(`Key already exists: ${key}`);
+      }
+      store.set(fullKey, clone(value));
+    },
+
     async get(key: string) {
       await tick();
       return clone(store.get(key));

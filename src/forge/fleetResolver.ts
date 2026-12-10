@@ -1,3 +1,4 @@
+import { getSitePublicKeyInfo } from './signingKey';
 import Resolver from '@forge/resolver';
 import { evaluatePartGate, normalizeBatchCode, normalizeCode } from '../core/gate';
 import {
@@ -433,8 +434,8 @@ resolver.define('exportAuditPack', async ({ context }) =>
   handled(async () => {
     const projectKey = projectKeyFrom(context);
     await requireProjectAdmin(projectKey);
-    const chain = await getReceiptChain();
-    const pack = buildAuditEvidencePack(chain, `Exported from Jira project ${projectKey}`);
+    const [chain, signer] = await Promise.all([getReceiptChain(), getSitePublicKeyInfo()]);
+    const pack = buildAuditEvidencePack(chain, `Exported from Jira project ${projectKey}`, undefined, signer);
     return {
       receiptsCount: pack.receipts.length,
       valid: pack.chainVerification.valid,

@@ -1,3 +1,4 @@
+import { getSitePublicKeyInfo } from './signingKey';
 import { claimContentChanged } from '../core/approval';
 import { evaluatePartGate, isValidIsoDate } from '../core/gate';
 import { buildReceiptProof, verifyReceiptChain, verifyReceiptProof } from '../core/receipt';
@@ -332,9 +333,9 @@ export async function getReceiptProof(payload: ActionPayload) {
     if (!issueKey) return { error: 'A valid Jira issue key (e.g. REP-12) is required.' };
 
     await requireIssuePermissions(issueKey, ['BROWSE_PROJECTS']);
-    const chain = await getReceiptChain();
+    const [chain, signer] = await Promise.all([getReceiptChain(), getSitePublicKeyInfo()]);
     const chainCheck = verifyReceiptChain(chain);
-    const proof = buildReceiptProof(chain, issueKey, `PartGate receipt proof for ${issueKey}`);
+    const proof = buildReceiptProof(chain, issueKey, `PartGate receipt proof for ${issueKey}`, undefined, signer);
     if (!proof) {
       return { issueKey, found: false, message: `${issueKey} has no verified receipt yet. It gets one when it passes the close validator.` };
     }

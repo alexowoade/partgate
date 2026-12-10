@@ -1,3 +1,5 @@
+import type { ReceiptSignature, SitePublicKeyInfo } from './signing';
+
 export type SupplierStatus = 'APPROVED' | 'FLAGGED' | 'SUSPENDED';
 
 export interface SupplierRecord {
@@ -108,6 +110,7 @@ export interface ChainedReceipt extends VerificationReceipt {
   sequenceNumber: number;
   previousReceiptHash: string;
   chainHash: string;
+  signature?: ReceiptSignature;
 }
 
 export interface ChainVerificationResult {
@@ -122,6 +125,7 @@ export interface AuditEvidencePack {
   schemaVersion: '1.0';
   generatedAt: string;
   siteLabel?: string;
+  signer?: SitePublicKeyInfo;
   chainVerification: ChainVerificationResult;
   receipts: ChainedReceipt[];
 }

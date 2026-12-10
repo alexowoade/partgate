@@ -1,3 +1,5 @@
+import { signChainedReceipt } from '../core/signing';
+import { getOrCreateSiteSigningKey } from './signingKey';
 import { kvs } from '@forge/kvs';
 import { claimContentChanged, stripApproval } from '../core/approval';
 import { findLedgerEntry, normalizeCode, type GateContext } from '../core/gate';
@@ -333,6 +335,10 @@ export async function appendChainedReceipt(
   for (let attempt = 0; attempt < MAX_CHAIN_APPEND_ATTEMPTS; attempt++) {
     const existingChain = await getReceiptChain();
     const { chain, entry, appended } = appendToReceiptChain(existingChain, receipt);
+    if (appended) {
+      const signingKey = await getOrCreateSiteSigningKey();
+      entry.signature = signChainedReceipt(entry, signingKey.privateKeyPem, signingKey.keyId);
+    }
 
     if (!appended || (await setIfAbsent(chainItemKey(entry.sequenceNumber), entry))) {
       const head: ChainHeadMeta = {

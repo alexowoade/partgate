@@ -1,3 +1,4 @@
+import type { SitePublicKeyInfo } from './signing';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type {
   AuditEvidencePack,
@@ -206,12 +207,14 @@ export function verifyReceiptChain(chain: ChainedReceipt[]): ChainVerificationRe
 export function buildAuditEvidencePack(
   chain: ChainedReceipt[],
   siteLabel?: string,
-  generatedAt: string = new Date().toISOString()
+  generatedAt: string = new Date().toISOString(),
+  signer?: SitePublicKeyInfo
 ): AuditEvidencePack {
   return {
     schemaVersion: '1.0',
     generatedAt,
     siteLabel,
+    ...(signer ? { signer } : {}),
     chainVerification: verifyReceiptChain(chain),
     receipts: chain,
   };
@@ -234,6 +237,7 @@ export interface ReceiptProof {
   schemaVersion: '1.0';
   generatedAt: string;
   siteLabel?: string;
+  signer?: SitePublicKeyInfo;
   receipt: ChainedReceipt;
   subsequentLinks: ReceiptProofLink[];
   headChainHash: string;
@@ -253,7 +257,8 @@ export function buildReceiptProof(
   chain: ChainedReceipt[],
   issueKey: string,
   siteLabel?: string,
-  generatedAt: string = new Date().toISOString()
+  generatedAt: string = new Date().toISOString(),
+  signer?: SitePublicKeyInfo
 ): ReceiptProof | null {
   const key = issueKey.trim().toUpperCase();
   // The latest receipt for the issue is the one that matters for a re-closed repair.
@@ -274,6 +279,7 @@ export function buildReceiptProof(
     schemaVersion: '1.0',
     generatedAt,
     siteLabel,
+    ...(signer ? { signer } : {}),
     receipt,
     subsequentLinks,
     headChainHash: head,

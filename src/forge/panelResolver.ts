@@ -1,3 +1,4 @@
+import { getSitePublicKeyInfo } from './signingKey';
 import Resolver from '@forge/resolver';
 import { applyApproval, claimContentChanged, isApprovalCurrent } from '../core/approval';
 import { evaluatePartGate } from '../core/gate';
@@ -242,7 +243,8 @@ resolver.define('signOffClaim', async ({ payload, context }) =>
 resolver.define('exportReceiptProof', async ({ context }) =>
   handled(async () => {
     const issueKey = issueKeyFrom(context);
-    const proof = buildReceiptProof(await getReceiptChain(), issueKey, `PartGate receipt proof for ${issueKey}`);
+    const [chain, signer] = await Promise.all([getReceiptChain(), getSitePublicKeyInfo()]);
+    const proof = buildReceiptProof(chain, issueKey, `PartGate receipt proof for ${issueKey}`, undefined, signer);
     if (!proof) return { error: 'This repair has no verified receipt yet.' };
     return { verification: verifyReceiptProof(proof), json: JSON.stringify(proof, null, 2) };
   })
