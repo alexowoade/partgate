@@ -54,7 +54,7 @@ This is the core design decision, and we enforce it in code, not in the prompt:
 - **Pure rules engine:** `src/core` has no Forge imports. The validator, panel, Fleet Command, and AI tools all call the same functions, so they always agree.
 - **Race-safe storage:** one key per record, read with prefix queries. Serial locks and hash-chain slots use KVS `FAIL_IF_EXISTS`, so two simultaneous closes of the same part can't both succeed.
 - **Teamwork Graph:** six documented curated queries (`atlassianTeamsBySpace`, `atlassianTeamMembers`, `jiraWorkItemGoals`, `jiraSpaceWorkItems`, and the user's reported and assigned work items), all run as the user with granular `read:graph:*` scopes.
-- **110 automated tests in 13 files**, including concurrent-close races, permission denials, approval tampering, Ed25519 signing, Teamwork Graph reads and connector writes, proof forgery detection through the offline CLI, and an end-to-end run of the demo scenario.
+- **123 automated tests in 14 files**, including concurrent-close races, permission denials, approval tampering, Ed25519 signing, photo-draft isolation, Teamwork Graph reads and connector writes, proof forgery detection through the offline CLI, and an end-to-end run of the demo scenario.
 - Runs on Atlassian: no external egress.
 
 ## Challenges

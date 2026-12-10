@@ -235,7 +235,7 @@ The rules engine in `src/core` is pure TypeScript with no Forge imports, so ever
 
 ```bash
 npm install
-npm test            # 110 tests in 13 files (core rules, signing, storage races, authorization, Teamwork Graph read and write, MCP tools, demo)
+npm test            # 123 tests in 14 files (core rules, signing, storage races, authorization, photo drafts, Teamwork Graph read and write, MCP tools, demo)
 npm run typecheck
 npm run lint        # forge lint
 forge deploy && forge install
