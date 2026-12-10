@@ -3,7 +3,7 @@
 Draft text for the Devpost form, plus a demo video script. Edit freely, but keep the claims matched to what the app does.
 
 **Track:** Specialized industries
-**Bonus categories:** Best Rovo Agent, Best MCP App, Best Teamwork Graph Integration (and Best Marketplace Published App if you list it before the deadline)
+**Bonus categories:** Best Rovo Agent, Best MCP App, Best Teamwork Graph Integration (and Best Marketplace Published App, submitted for listing, pending approval: https://marketplace.atlassian.com/apps/1845498095)
 
 ---
 
@@ -73,13 +73,13 @@ Deterministic code should make the decision, and AI should handle the messy inpu
 ## What's next
 - Read approved suppliers and recalls from external registries via Forge Remote.
 - Bulk claim import from purchase orders.
-- Marketplace listing with per-project policy profiles.
+- Per-project policy profiles.
 
 ## Built with
 Atlassian Forge, Jira Cloud, Rovo Agents, Rovo MCP, Rovo Skills, Teamwork Graph, Forge UI Kit, Forge KVS, TypeScript, Vitest.
 
 ## Judge quick-start (about 5 minutes)
-1. Install PartGate from the installation link and approve the scopes. Open any PartGate page once and click **Allow access**.
+1. Install PartGate Judge Preview from the installation link (https://developer.atlassian.com/console/install/2c4b0b42-e213-471c-8645-7437379859d9?signature=AYABeGy4h%2FVIqSnJ6asO9HQ58uAAAAADAAdhd3Mta21zAEthcm46YXdzOmttczp1cy13ZXN0LTI6NzA5NTg3ODM1MjQzOmtleS83MDVlZDY3MC1mNTdjLTQxYjUtOWY5Yi1lM2YyZGNjMTQ2ZTcAuAECAQB4CxqLTo9l4lqXuFjNim1xJM%2Bp%2F3TVP9xHS2BrU5DRRucB2gMwofTb67fVo5g7evmqPAAAAH4wfAYJKoZIhvcNAQcGoG8wbQIBADBoBgkqhkiG9w0BBwEwHgYJYIZIAWUDBAEuMBEEDJvbZnAZEWqvEm8MowIBEIA7%2Fuaf1MYz1Dr%2Fa41JMtHnV9wbeBv9dZPdWpfT0rA3WWIHk1Xq%2FjJiF4vNIUFH3nKGQ8eDm813J5pEdkgAB2F3cy1rbXMAS2Fybjphd3M6a21zOmV1LXdlc3QtMTo3MDk1ODc4MzUyNDM6a2V5LzQ2MzBjZTZiLTAwYzMtNGRlMi04NzdiLTYyN2UyMDYwZTVjYwC4AQICAHi9bVMAkme4qVQX1fQHo6ePw3H40A7cGfz7yrmSfBWMXgFIPrL4pW95uEFODlY5IBNVAAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQMfLdrXrY562spfk21AgEQgDsnwujulaWqOpFO8fPqep7tQaCpmK16jUxo9GbR9kBoYI8DTIjosBOH5yJB0zeUfftBVus8w3hapQQbaAAHYXdzLWttcwBLYXJuOmF3czprbXM6dXMtZWFzdC0xOjcwOTU4NzgzNTI0MzprZXkvNmMxMjBiYTAtNGNkNS00OTg1LWI4MmUtNDBhMDQ5NTJjYzU3ALgBAgIAeDYASx0XCjkny4iLV6vz%2BKtEGSGT6kdt0QRpkn6D%2FlVEAbv6j8gZF%2F8QVu6K%2BoDRU7MAAAB%2BMHwGCSqGSIb3DQEHBqBvMG0CAQAwaAYJKoZIhvcNAQcBMB4GCWCGSAFlAwQBLjARBAyESHmcjdzXOkd2f4ICARCAOwkPdnBpPdcljUNrmww0FhewzdVnJ8D1e4D6KfQn5frqb3%2B0QESU9L%2BHBBr1uWFi6WwuESvD5IuX80yDAgAAAAAMAAAQAAAAAAAAAAAAAAAAAC3ZxQKXTsOLBr%2BQwbYi8YT%2F%2F%2F%2F%2FAAAAAQAAAAAAAAAAAAAAAQAAADJvGRulOhyPRDQSBDaS57LQbCgrxolR6sx5WJS88hxsRR9wzxMcItH96TnYjP9sSXW6U3GzE5afUylKpse00NZPf2c%3D&product=jira) and approve the scopes. The main app is on Marketplace, pending approval: https://marketplace.atlassian.com/apps/1845498095. Open any PartGate page once and click **Allow access**.
 2. Create a company-managed project (for example key `REP`).
 3. **Jira settings > Apps > PartGate Admin & Demo**: enter the project key and click **Load demo scenario**. This creates 5 real repair tickets.
 4. **Attach the validator to the Done transition**, or nothing is blocked:
@@ -114,7 +114,7 @@ Atlassian Forge, Jira Cloud, Rovo Agents, Rovo MCP, Rovo Skills, Teamwork Graph,
 - [ ] Link an Atlassian team to the demo project and a goal to a demo ticket, so the Teamwork Graph sections show data on camera.
 - [ ] Try the automation rule in the README. Leave it out of the video if it fails.
 - [ ] Connect the PartGate connector in Atlassian Administration, opt the demo project in, click **Sync now**, then search Rovo for a demo serial. Allow 10 to 15 minutes for indexing (about 13 minutes on the demo site).
-- [ ] Submit the Marketplace listing today (see `MARKETPLACE.md`); review takes longer than the time left.
+- [x] Marketplace listing submitted, pending approval: https://marketplace.atlassian.com/apps/1845498095.
 - [ ] Record and upload the video (public YouTube or Vimeo).
 - [ ] Paste the installation link and the README setup steps into Devpost, including the step that attaches **PartGate Repair Close Validator** to the Done transition.
 - [ ] Make the repository accessible to judges if required.
