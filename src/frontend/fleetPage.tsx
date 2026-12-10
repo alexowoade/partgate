@@ -3,544 +3,734 @@ import ForgeReconciler, {
   Badge,
   Box,
   Button,
+  CodeBlock,
+  DonutChart,
   DynamicTable,
   Heading,
   Inline,
   Label,
   Lozenge,
+  Modal,
+  ModalBody,
+  ModalFooter,
+  ModalHeader,
+  ModalTitle,
+  ModalTransition,
   SectionMessage,
+  Spinner,
   Stack,
   Text,
   Textfield,
+  Link,
 } from '@forge/react';
-import { invoke } from '@forge/bridge';
+import { invoke, rovo } from '@forge/bridge';
+
+const AGENT = { type: 'forge' as const, agentKey: 'partgate-investigator', agentName: 'PartGate Investigator' };
+
+type Target = 'BATCH' | 'SUPPLIER';
+
+interface PendingConfirm {
+  title: string;
+  body: string;
+  confirmLabel: string;
+  run: () => Promise<void>;
+}
 
 const FleetCommandApp = () => {
   const [data, setData] = useState<any>(null);
-  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const [targetType, setTargetType] = useState<'BATCH' | 'SUPPLIER'>('BATCH');
+  const [targetType, setTargetType] = useState<Target>('BATCH');
   const [targetValue, setTargetValue] = useState('BATCH-2026-Q4');
-  const [reason, setReason] = useState('FAA/OEM Airworthiness Directive — suspected seal defect');
+  const [reason, setReason] = useState('Airworthiness directive: suspected seal defect');
   const [blastResult, setBlastResult] = useState<any>(null);
   const [spawnResult, setSpawnResult] = useState<any>(null);
   const [broadcastResult, setBroadcastResult] = useState<any>(null);
   const [tamperResult, setTamperResult] = useState<any>(null);
   const [auditPack, setAuditPack] = useState<any>(null);
-  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [seedResult, setSeedResult] = useState<any>(null);
+  const [status, setStatus] = useState<{ tone: 'information' | 'error' | 'success'; text: string } | null>(null);
+  const [pending, setPending] = useState<PendingConfirm | null>(null);
+  const [goalsAtRisk, setGoalsAtRisk] = useState<any>(null);
+  const [coverage, setCoverage] = useState<any>(null);
+  const [rovoEnabled, setRovoEnabled] = useState(false);
+
+  const loadGoalsAtRisk = async (type: Target, value: string, why: string) => {
+    setGoalsAtRisk({ loading: true });
+    try {
+      const res: any = await invoke('getGoalsAtRisk', { targetType: type, targetValue: value, reason: why });
+      setGoalsAtRisk(res?.error ? { goals: [], errors: [res.error] } : res);
+    } catch (err: any) {
+      setGoalsAtRisk({ goals: [], errors: [err?.message || 'Goal lookup failed.'] });
+    }
+  };
 
   const loadDashboard = async (hydrateActiveBlast = true) => {
-    setLoading(true);
-    const res: any = await invoke('getFleetDashboard');
-    setData(res);
-    if (hydrateActiveBlast && res?.activeBlastRadius) {
-      setBlastResult({ enforced: true, blastRadius: res.activeBlastRadius });
-      setTargetType(res.activeBlastRadius.target.type);
-      setTargetValue(res.activeBlastRadius.target.value);
-      setReason(res.activeBlastRadius.target.reason);
+    try {
+      const res: any = await invoke('getFleetDashboard');
+      if (res?.error) {
+        setLoadError(res.error);
+        return;
+      }
+      setLoadError(null);
+      setData(res);
+      if (hydrateActiveBlast && res?.activeBlastRadius) {
+        setBlastResult({ enforced: true, blastRadius: res.activeBlastRadius });
+        setTargetType(res.activeBlastRadius.target.type);
+        setTargetValue(res.activeBlastRadius.target.value);
+        setReason(res.activeBlastRadius.target.reason);
+      }
+    } catch (err: any) {
+      setLoadError(err?.message || 'Could not load Fleet Command.');
     }
-    setLoading(false);
   };
 
   useEffect(() => {
     loadDashboard(true);
+    rovo
+      .isEnabled()
+      .then((enabled) => setRovoEnabled(enabled === true))
+      .catch(() => setRovoEnabled(false));
   }, []);
 
-  const onSeedDemo = async () => {
+  /** Runs a resolver call with busy state and uniform error reporting. */
+  const run = async (fn: () => Promise<void>) => {
     setBusy(true);
-    setStatusMsg(null);
-    setBlastResult(null);
-    setSpawnResult(null);
-    setBroadcastResult(null);
-    const res: any = await invoke('seedDemoData');
-    setStatusMsg(
-      `Loaded Aviation MRO Demo Scenario for ${res.projectKey}: ${res.suppliersSeeded} suppliers, ${res.repairsSeeded.join(', ')}, Receipt #1 minted for ${res.receiptMintedFor}.`
-    );
-    await loadDashboard(false);
-    setBusy(false);
+    setStatus(null);
+    try {
+      await fn();
+    } catch (err: any) {
+      setStatus({ tone: 'error', text: err?.message || String(err) });
+    } finally {
+      setBusy(false);
+    }
   };
 
-  const onRunRecall = async (
-    enforceQuarantine: boolean,
-    override?: { type: 'BATCH' | 'SUPPLIER'; value: string; reason: string }
-  ) => {
-    const activeType = override?.type ?? targetType;
-    const activeValue = override?.value ?? targetValue;
-    const activeReason = override?.reason ?? reason;
+  const call = async (name: string, payload?: any) => {
+    const res: any = await invoke(name, payload);
+    if (res?.error) throw new Error(res.error);
+    return res;
+  };
 
-    if (override) {
-      setTargetType(activeType);
-      setTargetValue(activeValue);
-      setReason(activeReason);
-    }
+  const confirmThen = (c: PendingConfirm) => setPending(c);
 
-    setBusy(true);
-    setStatusMsg(null);
-    setSpawnResult(null);
-    setBroadcastResult(null);
-    const res: any = await invoke('runRecallAnalysis', {
-      targetType: activeType,
-      targetValue: activeValue,
-      reason: activeReason,
-      enforceQuarantine,
-    });
-    if (res?.error) {
-      setStatusMsg(res.error);
-    } else {
-      setBlastResult(res);
-      setStatusMsg(
-        enforceQuarantine
-          ? `Quarantine enforced for ${activeType} ${activeValue} — ${res.blastRadius.totalImpacted} repair(s) impacted.`
-          : `Blast radius computed for ${activeType} ${activeValue} — ${res.blastRadius.totalImpacted} repair(s) impacted.`
-      );
+  const onSeedDemo = () =>
+    run(async () => {
+      setBlastResult(null);
+      setSpawnResult(null);
+      setBroadcastResult(null);
+      const res = await call('seedDemoData');
+      setSeedResult(res);
+      setStatus({
+        tone: res.seeded ? 'success' : 'error',
+        text: res.seeded
+          ? `Created ${res.createdIssues.length} demo repairs in ${res.projectKey}. Follow the guide below.`
+          : `Demo seeding was incomplete: ${res.errors.join(' | ')}`,
+      });
       await loadDashboard(false);
-    }
-    setBusy(false);
-  };
-
-  const onClearBatch = async (batchCode: string) => {
-    setBusy(true);
-    await invoke('clearBatchQuarantine', { batchCode });
-    setBlastResult(null);
-    setStatusMsg(`Cleared quarantine on batch ${batchCode}.`);
-    await loadDashboard(false);
-    setBusy(false);
-  };
-
-  const onSpawnTickets = async () => {
-    setBusy(true);
-    const res: any = await invoke('spawnRecallTickets', {
-      projectKey: data?.projectKey ?? 'REP',
-      targetType,
-      targetValue,
-      reason,
     });
-    setSpawnResult(res);
-    setBusy(false);
-  };
 
-  const onBroadcastNotice = async () => {
-    setBusy(true);
-    const res: any = await invoke('broadcastRecallNotice', {
-      targetType,
-      targetValue,
-      reason,
+  const onRunRecall = (enforceQuarantine: boolean, override?: { type: Target; value: string; reason: string }) =>
+    run(async () => {
+      const activeType = override?.type ?? targetType;
+      const activeValue = override?.value ?? targetValue;
+      const activeReason = override?.reason ?? reason;
+      if (override) {
+        setTargetType(activeType);
+        setTargetValue(activeValue);
+        setReason(activeReason);
+      }
+      setSpawnResult(null);
+      setBroadcastResult(null);
+      const res = await call('runRecallAnalysis', {
+        targetType: activeType,
+        targetValue: activeValue,
+        reason: activeReason,
+        enforceQuarantine,
+      });
+      setBlastResult(res);
+      setStatus({
+        tone: 'information',
+        text: `${enforceQuarantine ? 'Quarantine enforced' : 'Blast radius computed'} for ${activeType} ${activeValue}: ${res.blastRadius.totalImpacted} repair(s) impacted.`,
+      });
+      if (res.blastRadius.totalImpacted > 0) {
+        loadGoalsAtRisk(activeType, activeValue, activeReason);
+      } else {
+        setGoalsAtRisk(null);
+      }
+      await loadDashboard(false);
     });
-    setBroadcastResult(res);
-    setBusy(false);
-  };
 
-  const onSimulateTamper = async () => {
-    setBusy(true);
-    const res: any = await invoke('simulateTamperTest');
-    setTamperResult(res);
-    setBusy(false);
-  };
+  const onScanCoverage = () =>
+    run(async () => {
+      setCoverage(await call('getCoverageGaps'));
+    });
 
-  const onExportPack = async () => {
-    setBusy(true);
-    const res: any = await invoke('exportAuditPack');
-    setAuditPack(res);
-    setBusy(false);
-  };
+  const onClearBatch = (batchCode: string) =>
+    run(async () => {
+      await call('clearBatchQuarantine', { batchCode });
+      setBlastResult(null);
+      setStatus({ tone: 'success', text: `Cleared the quarantine on ${batchCode}.` });
+      await loadDashboard(false);
+    });
 
-  if (loading || !data) {
-    return <Text>Loading PartGate Fleet Command...</Text>;
+  const onSpawnTickets = () =>
+    run(async () => {
+      setSpawnResult(await call('spawnRecallTickets', { targetType, targetValue, reason }));
+    });
+
+  const onBroadcastNotice = () =>
+    run(async () => {
+      setBroadcastResult(await call('broadcastRecallNotice', { targetType, targetValue, reason }));
+    });
+
+  const onSimulateTamper = () =>
+    run(async () => {
+      setTamperResult(await call('simulateTamperTest'));
+    });
+
+  const onExportPack = () =>
+    run(async () => {
+      setAuditPack(await call('exportAuditPack'));
+    });
+
+  if (loadError) {
+    return (
+      <SectionMessage appearance="error" title="Fleet Command could not load">
+        <Stack space="space.100">
+          <Text>{loadError}</Text>
+          <Box>
+            <Button onClick={() => loadDashboard(true)}>Retry</Button>
+          </Box>
+        </Stack>
+      </SectionMessage>
+    );
   }
 
+  if (!data) {
+    return (
+      <Inline space="space.100" alignBlock="center">
+        <Spinner size="medium" label="Loading" />
+        <Text>Loading PartGate Fleet Command...</Text>
+      </Inline>
+    );
+  }
+
+  const admin = data.canAdminister === true;
   const chainOk = data.chainVerification?.valid === true;
-  const kpiAppearance = chainOk ? 'success' : 'error';
-  const batchBtnAppearance = targetType === 'BATCH' ? 'primary' : 'default';
-  const supplierBtnAppearance = targetType === 'SUPPLIER' ? 'primary' : 'default';
   const isFreshSite = data.kpis.totalTrackedRepairs === 0 && data.suppliers.length === 0;
-
   const blast = blastResult?.blastRadius;
-  const blastTitle = blast
-    ? `Blast Radius: ${blast.target.type} ${blast.target.value}`
-    : 'Blast Radius';
-  const blastAppearance = blast && blast.totalImpacted > 0 ? 'warning' : 'information';
-  const spawnAppearance = spawnResult?.errors?.length > 0 ? 'warning' : 'success';
-  const broadcastAppearance = broadcastResult?.errors?.length > 0 ? 'warning' : 'success';
-  const tamperAppearance =
-    tamperResult?.before?.valid && !tamperResult?.after?.valid ? 'success' : 'warning';
 
-  const selectBatchTarget = () => {
-    setTargetType('BATCH');
-    setTargetValue('BATCH-2026-Q4');
-  };
-
-  const selectSupplierTarget = () => {
-    setTargetType('SUPPLIER');
-    setTargetValue('SUP-BAD-99');
-  };
-
-  const handleTargetValueChange = (e: any) => setTargetValue(e?.target?.value ?? '');
-  const handleReasonChange = (e: any) => setReason(e?.target?.value ?? '');
-  const handlePreviewRecall = () => onRunRecall(false);
-  const handleEnforceRecall = () => onRunRecall(true);
-  const handleRefresh = () => loadDashboard(true);
-
-  const blastHead = {
+  const blastRows = (blast?.impactedItems ?? []).map((item: any) => ({
+    key: item.issueKey,
     cells: [
-      { key: 'issue', content: 'Issue' },
-      { key: 'severity', content: 'Severity' },
-      { key: 'part', content: 'Part / Serial' },
-      { key: 'supplier', content: 'Supplier / Batch' },
-      { key: 'state', content: 'State' },
+      { key: 'issue', content: item.issueKey },
+      {
+        key: 'severity',
+        content: (
+          <Lozenge appearance={item.severity === 'CRITICAL_FIELD_RECALL' ? 'removed' : 'moved'} isBold>
+            {item.severity}
+          </Lozenge>
+        ),
+      },
+      { key: 'part', content: `${item.partNumber} / ${item.serialNumber}` },
+      { key: 'supplier', content: `${item.supplierId} / ${item.batchCode}` },
+      { key: 'state', content: item.state },
     ],
-  };
+  }));
 
-  const blastRows = (blast?.impactedItems ?? []).map((item: any) => {
-    const sevAppearance =
-      item.severity === 'CRITICAL_FIELD_RECALL' ? 'removed' : 'moved';
-    return {
-      key: item.issueKey,
-      cells: [
-        { key: 'issue', content: item.issueKey },
-        {
-          key: 'severity',
-          content: (
-            <Lozenge appearance={sevAppearance} isBold>
-              {item.severity}
-            </Lozenge>
-          ),
-        },
-        { key: 'part', content: `${item.partNumber} / ${item.serialNumber}` },
-        { key: 'supplier', content: `${item.supplierId} / ${item.batchCode}` },
-        { key: 'state', content: item.state },
-      ],
-    };
-  });
-
-  const repairsHead = {
+  const repairsRows = (data.repairs ?? []).map((r: any) => ({
+    key: r.issueKey,
     cells: [
-      { key: 'status', content: 'Gate' },
-      { key: 'issue', content: 'Issue' },
-      { key: 'part', content: 'Part / Serial' },
-      { key: 'supplier', content: 'Supplier / Batch' },
-      { key: 'expiry', content: 'Lot Expiry' },
-      { key: 'blockers', content: 'Deterministic Blockers' },
+      {
+        key: 'status',
+        content: (
+          <Lozenge appearance={r.allowed ? 'success' : 'removed'} isBold>
+            {r.allowed ? 'READY' : 'BLOCKED'}
+          </Lozenge>
+        ),
+      },
+      { key: 'issue', content: r.issueKey },
+      { key: 'part', content: `${r.partNumber} / ${r.serialNumber}` },
+      { key: 'supplier', content: `${r.supplierId} / ${r.batchCode}` },
+      { key: 'expiry', content: r.lotExpiryDate || '-' },
+      { key: 'blockers', content: r.allowed ? (r.receiptHash ? 'Receipted' : 'Clear') : r.failureCodes.join(', ') },
     ],
-  };
+  }));
 
-  const repairsRows = (data.repairs ?? []).map((r: any) => {
-    const lozengeAppearance = r.allowed ? 'success' : 'removed';
-    return {
-      key: r.issueKey,
-      cells: [
-        {
-          key: 'status',
-          content: (
-            <Lozenge appearance={lozengeAppearance} isBold>
-              {r.allowed ? 'PASS' : 'BLOCKED'}
-            </Lozenge>
-          ),
-        },
-        { key: 'issue', content: r.issueKey },
-        { key: 'part', content: `${r.partNumber} / ${r.serialNumber}` },
-        { key: 'supplier', content: `${r.supplierId} / ${r.batchCode}` },
-        { key: 'expiry', content: r.lotExpiryDate || '—' },
-        {
-          key: 'blockers',
-          content: r.allowed ? 'Verified / Clear' : r.failureCodes.join(', '),
-        },
-      ],
-    };
-  });
-
-  const batchesHead = {
+  const batchesRows = (data.batches ?? []).map((b: any) => ({
+    key: b.batchCode,
     cells: [
-      { key: 'status', content: 'Status' },
-      { key: 'batch', content: 'Batch Code' },
-      { key: 'reason', content: 'Directive / Reason' },
-      { key: 'action', content: 'Actions' },
-    ],
-  };
-
-  const batchesRows = (data.batches ?? []).map((b: any) => {
-    const statusApp = b.status === 'QUARANTINED' ? 'removed' : 'success';
-    return {
-      key: b.batchCode,
-      cells: [
-        {
-          key: 'status',
-          content: (
-            <Lozenge appearance={statusApp} isBold>
-              {b.status}
-            </Lozenge>
-          ),
-        },
-        { key: 'batch', content: b.batchCode },
-        { key: 'reason', content: b.reason },
-        {
-          key: 'action',
-          content:
-            b.status === 'QUARANTINED' ? (
-              <Inline space="space.100">
+      {
+        key: 'status',
+        content: (
+          <Lozenge appearance={b.status === 'QUARANTINED' ? 'removed' : 'success'} isBold>
+            {b.status}
+          </Lozenge>
+        ),
+      },
+      { key: 'batch', content: b.batchCode },
+      { key: 'reason', content: b.reason },
+      {
+        key: 'action',
+        content:
+          b.status === 'QUARANTINED' ? (
+            <Inline space="space.100">
+              <Button
+                appearance="subtle"
+                isDisabled={busy}
+                onClick={() => onRunRecall(false, { type: 'BATCH', value: b.batchCode, reason: b.reason })}
+              >
+                Inspect exposure
+              </Button>
+              {admin && (
                 <Button
                   appearance="subtle"
+                  isDisabled={busy}
                   onClick={() =>
-                    onRunRecall(false, {
-                      type: 'BATCH',
-                      value: b.batchCode,
-                      reason: b.reason,
+                    confirmThen({
+                      title: `Clear quarantine on ${b.batchCode}?`,
+                      body: 'Open repairs using this batch will no longer be blocked by QUARANTINED_BATCH.',
+                      confirmLabel: 'Clear quarantine',
+                      run: () => onClearBatch(b.batchCode),
                     })
                   }
-                  isDisabled={busy}
                 >
-                  Inspect Exposure
+                  Clear quarantine
                 </Button>
-                <Button
-                  appearance="subtle"
-                  onClick={() => onClearBatch(b.batchCode)}
-                  isDisabled={busy}
-                >
-                  Clear Quarantine
-                </Button>
-              </Inline>
-            ) : (
-              '—'
-            ),
-        },
-      ],
-    };
-  });
+              )}
+            </Inline>
+          ) : (
+            '-'
+          ),
+      },
+    ],
+  }));
 
   return (
     <Stack space="space.300">
+      <ModalTransition>
+        {pending && (
+          <Modal onClose={() => setPending(null)}>
+            <ModalHeader>
+              <ModalTitle>{pending.title}</ModalTitle>
+            </ModalHeader>
+            <ModalBody>
+              <Text>{pending.body}</Text>
+            </ModalBody>
+            <ModalFooter>
+              <Button appearance="subtle" onClick={() => setPending(null)}>
+                Cancel
+              </Button>
+              <Button
+                appearance="danger"
+                onClick={async () => {
+                  const action = pending;
+                  setPending(null);
+                  await action.run();
+                }}
+              >
+                {pending.confirmLabel}
+              </Button>
+            </ModalFooter>
+          </Modal>
+        )}
+      </ModalTransition>
+
       <Stack space="space.100">
-        <Heading as="h2">PartGate Fleet Command — Project {data.projectKey}</Heading>
+        <Heading as="h2">PartGate Fleet Command</Heading>
         <Text>
-          Closed-loop repair provenance, recall blast-radius quarantine, and tamper-evident SHA-256
-          receipt ledger (100% Runs on Atlassian — zero external egress).
+          Site-wide repair provenance, recall blast radius, and a tamper-evident SHA-256 receipt ledger. Runs entirely
+          on Atlassian with no external egress.
         </Text>
         <Inline space="space.100" shouldWrap>
           <Lozenge appearance={chainOk ? 'success' : 'removed'} isBold>
             {chainOk ? 'HASH CHAIN INTACT' : 'CHAIN TAMPER DETECTED'}
           </Lozenge>
-          <Badge appearance="primary">Tracked Repairs: {data.kpis.totalTrackedRepairs}</Badge>
-          <Badge appearance="added">Verified Ledger: {data.kpis.verifiedLedgerCount}</Badge>
+          <Badge appearance="primary">Tracked repairs: {data.kpis.totalTrackedRepairs}</Badge>
+          <Badge appearance="added">Ready to close: {data.kpis.readyToCloseCount}</Badge>
           <Badge appearance={data.kpis.activeBlockedCount > 0 ? 'removed' : 'added'}>
             Blocked: {data.kpis.activeBlockedCount}
           </Badge>
+          <Badge appearance="default">Locked serials: {data.kpis.verifiedLedgerCount}</Badge>
           <Badge appearance={data.kpis.quarantinedBatchesCount > 0 ? 'important' : 'default'}>
-            Quarantined Batches: {data.kpis.quarantinedBatchesCount}
+            Quarantined batches: {data.kpis.quarantinedBatchesCount}
           </Badge>
           <Badge appearance={data.kpis.quarantinedSuppliersCount > 0 ? 'important' : 'default'}>
-            Flagged Suppliers: {data.kpis.quarantinedSuppliersCount}
+            Flagged suppliers: {data.kpis.quarantinedSuppliersCount}
           </Badge>
         </Inline>
+        {data.hiddenRepairsCount > 0 && (
+          <Text>{data.hiddenRepairsCount} repair(s) in projects you cannot browse are hidden.</Text>
+        )}
+        {!admin && (
+          <Text>
+            You can preview exposure. Quarantine, recall tickets, notices, seeding, and audit export need project
+            admin rights.
+          </Text>
+        )}
       </Stack>
 
+      {status && (
+        <SectionMessage appearance={status.tone} title="Fleet Command">
+          <Text>{status.text}</Text>
+        </SectionMessage>
+      )}
+
       {isFreshSite && (
-        <SectionMessage
-          appearance="discovery"
-          title="Fresh Site Detected — Load Guided Aviation MRO Demo Scenario"
-        >
+        <SectionMessage appearance="discovery" title="New here? Load the guided aviation MRO demo">
           <Stack space="space.100">
             <Text>
-              Populate approved/flagged suppliers, a verified Receipt #1 on {data.projectKey}-1, a
-              duplicate serial ({data.projectKey}-2), a flagged/expired lot ({data.projectKey}-3),
-              and a clean open repair on BATCH-2026-Q4 ({data.projectKey}-4) in one click.
+              Creates 5 real repair tickets in {data.projectKey}: a verified repair with a minted receipt, a reused
+              serial, a grey-market supplier with an expired lot, a clean part awaiting your sign-off, and a four-eyes
+              trap.
             </Text>
             <Box>
-              <Button appearance="primary" onClick={onSeedDemo} isDisabled={busy}>
-                Load Aviation MRO Demo Scenario
+              <Button appearance="primary" onClick={onSeedDemo} isDisabled={busy || !admin}>
+                Load demo scenario
               </Button>
             </Box>
           </Stack>
         </SectionMessage>
       )}
 
-      {statusMsg && (
-        <SectionMessage appearance="information" title="Fleet Command Update">
-          <Text>{statusMsg}</Text>
+      {seedResult?.demoGuide?.length > 0 && (
+        <SectionMessage appearance="success" title="Demo walkthrough">
+          <Stack space="space.050">
+            {seedResult.createdIssues.map((i: any) => (
+              <Text key={i.key}>
+                {i.key}: {i.scenario}. {i.expected}
+              </Text>
+            ))}
+            {seedResult.demoGuide.map((line: string, idx: number) => (
+              <Text key={String(idx)}>{line}</Text>
+            ))}
+          </Stack>
         </SectionMessage>
       )}
 
-      <SectionMessage
-        appearance={kpiAppearance}
-        title="Cryptographic Ledger Telemetry"
-      >
-        <Stack space="space.100">
-          <Text>
-            Sharded Hash Chain Length: {data.chainVerification.length} | Head Hash:{' '}
-            {data.chainVerification.headChainHash}
-          </Text>
-          <Inline space="space.100">
-            <Button appearance="subtle" isDisabled={busy} onClick={handleRefresh}>
-              Refresh Telemetry
-            </Button>
-            {!isFreshSite && (
-              <Button appearance="subtle" isDisabled={busy} onClick={onSeedDemo}>
-                Re-Seed Aviation MRO Demo
+      <Inline space="space.400" shouldWrap alignBlock="start">
+        {data.blockerChart?.length > 0 && (
+          <Box>
+            <DonutChart
+              title="Open blockers by code"
+              data={data.blockerChart}
+              colorAccessor="code"
+              valueAccessor="count"
+              labelAccessor="code"
+              width={360}
+              height={260}
+            />
+          </Box>
+        )}
+        <SectionMessage appearance={chainOk ? 'success' : 'error'} title="Receipt ledger">
+          <Stack space="space.100">
+            <Text>Chain length: {data.chainVerification.length}</Text>
+            <Text>Head hash: {data.chainVerification.headChainHash}</Text>
+            {!chainOk && data.chainVerification.errors?.slice(0, 3).map((e: string, idx: number) => (
+              <Text key={String(idx)}>{e}</Text>
+            ))}
+            <Inline space="space.100">
+              <Button appearance="subtle" isDisabled={busy} onClick={() => loadDashboard(true)}>
+                Refresh
               </Button>
-            )}
-          </Inline>
-        </Stack>
-      </SectionMessage>
+              {!isFreshSite && admin && (
+                <Button
+                  appearance="subtle"
+                  isDisabled={busy}
+                  onClick={() =>
+                    confirmThen({
+                      title: 'Create another demo scenario?',
+                      body: `This creates 5 more demo tickets in ${data.projectKey} and resets BATCH-2026-Q4 to CLEARED. Existing tickets and receipts are kept.`,
+                      confirmLabel: 'Create demo tickets',
+                      run: onSeedDemo,
+                    })
+                  }
+                >
+                  Load demo again
+                </Button>
+              )}
+            </Inline>
+          </Stack>
+        </SectionMessage>
+      </Inline>
 
       <Stack space="space.150">
-        <Heading as="h3">1. Batch & Supplier Recall Blast-Radius Engine</Heading>
+        <Heading as="h3">1. Recall blast radius</Heading>
         <Inline space="space.100">
           <Button
-            appearance={batchBtnAppearance}
-            onClick={selectBatchTarget}
+            appearance={targetType === 'BATCH' ? 'primary' : 'default'}
             isDisabled={busy}
+            onClick={() => {
+              setTargetType('BATCH');
+              setTargetValue('BATCH-2026-Q4');
+            }}
           >
-            Target: BATCH
+            Target: batch
           </Button>
           <Button
-            appearance={supplierBtnAppearance}
-            onClick={selectSupplierTarget}
+            appearance={targetType === 'SUPPLIER' ? 'primary' : 'default'}
             isDisabled={busy}
+            onClick={() => {
+              setTargetType('SUPPLIER');
+              setTargetValue('SUP-BAD-99');
+            }}
           >
-            Target: SUPPLIER
+            Target: supplier
           </Button>
         </Inline>
-
         <Label labelFor="fc-target-value">
-          {targetType === 'BATCH'
-            ? 'Batch Code (e.g., BATCH-2026-Q4)'
-            : 'Supplier ID (e.g., SUP-BAD-99)'}
+          {targetType === 'BATCH' ? 'Batch code (e.g. BATCH-2026-Q4)' : 'Supplier ID (e.g. SUP-BAD-99)'}
         </Label>
-        <Textfield
-          id="fc-target-value"
-          value={targetValue}
-          onChange={handleTargetValueChange}
-        />
-
-        <Label labelFor="fc-reason">Recall Directive / Reason</Label>
-        <Textfield
-          id="fc-reason"
-          value={reason}
-          onChange={handleReasonChange}
-        />
-
+        <Textfield id="fc-target-value" value={targetValue} onChange={(e: any) => setTargetValue(e?.target?.value ?? '')} />
+        <Label labelFor="fc-reason">Recall directive or reason</Label>
+        <Textfield id="fc-reason" value={reason} onChange={(e: any) => setReason(e?.target?.value ?? '')} />
         <Inline space="space.100">
-          <Button appearance="default" onClick={handlePreviewRecall} isDisabled={busy}>
-            Preview Blast Radius
+          <Button appearance="default" onClick={() => onRunRecall(false)} isDisabled={busy}>
+            Preview blast radius
           </Button>
-          <Button appearance="danger" onClick={handleEnforceRecall} isDisabled={busy}>
-            Quarantine & Block Fleet
-          </Button>
+          {admin && (
+            <Button
+              appearance="danger"
+              isDisabled={busy}
+              onClick={() =>
+                confirmThen({
+                  title: `Quarantine ${targetType.toLowerCase()} ${targetValue}?`,
+                  body:
+                    targetType === 'BATCH'
+                      ? 'Every open repair using this batch will be hard-blocked from closing (QUARANTINED_BATCH).'
+                      : 'This supplier will be FLAGGED and every open repair using it will be hard-blocked (FLAGGED_SUPPLIER).',
+                  confirmLabel: 'Quarantine and block',
+                  run: () => onRunRecall(true),
+                })
+              }
+            >
+              Quarantine and block fleet
+            </Button>
+          )}
         </Inline>
       </Stack>
 
       {blast && (
-        <SectionMessage appearance={blastAppearance} title={blastTitle}>
+        <SectionMessage
+          appearance={blast.totalImpacted > 0 ? 'warning' : 'information'}
+          title={`Blast radius: ${blast.target.type} ${blast.target.value}`}
+        >
           <Stack space="space.150">
             <Inline space="space.100" shouldWrap>
-              <Lozenge appearance="inprogress" isBold>{"Total Impacted: " + blast.totalImpacted}</Lozenge>
+              <Lozenge appearance="inprogress" isBold>
+                {`Total impacted: ${blast.totalImpacted}`}
+              </Lozenge>
               <Lozenge appearance="removed" isBold>
-                Critical Field Recalls: {blast.closedFieldRecallsCount}
+                {`Critical field recalls: ${blast.closedFieldRecallsCount}`}
               </Lozenge>
               <Lozenge appearance="moved" isBold>
-                Open Blocked Repairs: {blast.openBlockedRepairsCount}
+                {`Open blocked repairs: ${blast.openBlockedRepairsCount}`}
               </Lozenge>
             </Inline>
-
+            {blast.hiddenImpactedCount > 0 && (
+              <Text>{blast.hiddenImpactedCount} more impacted repair(s) are in projects you cannot browse.</Text>
+            )}
             <DynamicTable
-              head={blastHead}
+              head={{
+                cells: [
+                  { key: 'issue', content: 'Issue' },
+                  { key: 'severity', content: 'Severity' },
+                  { key: 'part', content: 'Part / Serial' },
+                  { key: 'supplier', content: 'Supplier / Batch' },
+                  { key: 'state', content: 'State' },
+                ],
+              }}
               rows={blastRows}
               emptyView={<Text>No repairs match this recall target.</Text>}
             />
-
-            {blast.totalImpacted > 0 && (
+            {admin && blast.totalImpacted > 0 && (
               <Inline space="space.100" shouldWrap>
                 <Button appearance="primary" isDisabled={busy} onClick={onSpawnTickets}>
-                  Auto-Spawn Linked Recall Tickets
+                  Create linked recall tickets
                 </Button>
                 {blast.openBlockedRepairsCount > 0 && (
                   <Button appearance="warning" isDisabled={busy} onClick={onBroadcastNotice}>
-                    Broadcast Warning to Open Tickets
+                    Warn open tickets
                   </Button>
                 )}
               </Inline>
             )}
+            {rovoEnabled && blast.totalImpacted > 0 && (
+              <Box>
+                <Button
+                  appearance="subtle"
+                  onClick={() =>
+                    rovo
+                      .open({
+                        ...AGENT,
+                        prompt: `Brief me on the recall of ${blast.target.type} ${blast.target.value} (${blast.target.reason}). Use preview-recall-blast-radius, then summarize parts already in service, open repairs that will be blocked, and the supplier history.`,
+                      })
+                      .catch(() => undefined)
+                  }
+                >
+                  Ask PartGate Investigator for a recall briefing
+                </Button>
+              </Box>
+            )}
+          </Stack>
+        </SectionMessage>
+      )}
+
+      {blast && goalsAtRisk && (
+        <SectionMessage
+          appearance={goalsAtRisk.goals?.length > 0 ? 'warning' : 'information'}
+          title="Goals at risk (Teamwork Graph)"
+        >
+          <Stack space="space.100">
+            {goalsAtRisk.loading ? (
+              <Inline space="space.100" alignBlock="center">
+                <Spinner size="small" label="Loading" />
+                <Text>Finding company goals linked to the impacted repairs...</Text>
+              </Inline>
+            ) : goalsAtRisk.goals?.length > 0 ? (
+              goalsAtRisk.goals.map((g: any) => (
+                <Inline key={g.id} space="space.100" alignBlock="center" shouldWrap>
+                  {g.url ? <Link href={g.url} openNewTab>{`${g.key ? `${g.key}: ` : ''}${g.name}`}</Link> : <Text>{g.name}</Text>}
+                  <Text>via {g.issueKeys.join(', ')}</Text>
+                </Inline>
+              ))
+            ) : (
+              <Text>
+                None of the {goalsAtRisk.scanned ?? 0} impacted repair(s) checked are linked to a goal.
+              </Text>
+            )}
+            {goalsAtRisk.errors?.length > 0 && <Text>Graph note: {goalsAtRisk.errors.join(' | ')}</Text>}
           </Stack>
         </SectionMessage>
       )}
 
       {spawnResult && (
         <SectionMessage
-          appearance={spawnAppearance}
-          title="Recall Remediation Tickets Created"
+          appearance={spawnResult.errors?.length > 0 ? 'warning' : 'success'}
+          title="Recall remediation tickets"
         >
           <Stack space="space.100">
             <Text>
-              Created & Linked:{' '}
-              {spawnResult.createdKeys?.length > 0 ? spawnResult.createdKeys.join(', ') : 'None'}
+              Created and linked: {spawnResult.createdKeys?.length > 0 ? spawnResult.createdKeys.join(', ') : 'none'}
             </Text>
-            {spawnResult.errors?.length > 0 && (
-              <Text>Errors: {spawnResult.errors.join(' | ')}</Text>
-            )}
+            {spawnResult.errors?.length > 0 && <Text>Notes: {spawnResult.errors.join(' | ')}</Text>}
           </Stack>
         </SectionMessage>
       )}
 
       {broadcastResult && (
         <SectionMessage
-          appearance={broadcastAppearance}
-          title="Fleet Quarantine Notice Broadcast"
+          appearance={broadcastResult.errors?.length > 0 ? 'warning' : 'success'}
+          title="Quarantine notice"
         >
           <Stack space="space.100">
             <Text>
-              Posted warning comment to:{' '}
-              {broadcastResult.notifiedKeys?.length > 0
-                ? broadcastResult.notifiedKeys.join(', ')
-                : 'No open impacted tickets'}
+              Commented on:{' '}
+              {broadcastResult.notifiedKeys?.length > 0 ? broadcastResult.notifiedKeys.join(', ') : 'no open tickets'}
             </Text>
-            {broadcastResult.errors?.length > 0 && (
-              <Text>Errors: {broadcastResult.errors.join(' | ')}</Text>
-            )}
+            {broadcastResult.errors?.length > 0 && <Text>Errors: {broadcastResult.errors.join(' | ')}</Text>}
           </Stack>
         </SectionMessage>
       )}
 
       {data.batches?.length > 0 && (
         <Stack space="space.100">
-          <Heading as="h3">2. Active Batch Quarantine Registry</Heading>
-          <DynamicTable head={batchesHead} rows={batchesRows} />
+          <Heading as="h3">2. Batch quarantine registry</Heading>
+          <DynamicTable
+            head={{
+              cells: [
+                { key: 'status', content: 'Status' },
+                { key: 'batch', content: 'Batch code' },
+                { key: 'reason', content: 'Directive / reason' },
+                { key: 'action', content: 'Actions' },
+              ],
+            }}
+            rows={batchesRows}
+          />
         </Stack>
       )}
 
       <Stack space="space.150">
-        <Heading as="h3">3. Tamper-Evident Ledger Verification & Auditor Export</Heading>
+        <Heading as="h3">3. Coverage gaps (Teamwork Graph)</Heading>
+        <Text>
+          Scans up to 100 recent work items in {data.projectKey} through Teamwork Graph and lists those whose text
+          mentions a serial, supplier, or batch but that have no PartGate claim. These repairs would skip the gate.
+        </Text>
+        <Box>
+          <Button appearance="default" isDisabled={busy} onClick={onScanCoverage}>
+            Scan project coverage
+          </Button>
+        </Box>
+        {coverage && (
+          <SectionMessage
+            appearance={coverage.gaps?.length > 0 ? 'warning' : 'success'}
+            title={`${coverage.gaps?.length ?? 0} untracked repair(s) in ${coverage.scanned ?? 0} work items scanned`}
+          >
+            <Stack space="space.100">
+              <Text>Already tracked by PartGate: {coverage.tracked ?? 0}</Text>
+              <DynamicTable
+                head={{
+                  cells: [
+                    { key: 'issue', content: 'Issue' },
+                    { key: 'summary', content: 'Summary' },
+                    { key: 'status', content: 'Status' },
+                    { key: 'found', content: 'Found in text' },
+                  ],
+                }}
+                rows={(coverage.gaps ?? []).map((g: any) => ({
+                  key: g.issueKey,
+                  cells: [
+                    { key: 'issue', content: g.issueKey },
+                    { key: 'summary', content: g.summary },
+                    { key: 'status', content: g.statusName },
+                    {
+                      key: 'found',
+                      content: [g.serialNumber, g.supplierId, g.batchCode].filter(Boolean).join(' / '),
+                    },
+                  ],
+                }))}
+                emptyView={<Text>Every repair that mentions a part is tracked.</Text>}
+              />
+              {coverage.errors?.length > 0 && <Text>Graph note: {coverage.errors.join(' | ')}</Text>}
+            </Stack>
+          </SectionMessage>
+        )}
+      </Stack>
+
+      <Stack space="space.150">
+        <Heading as="h3">4. Tamper evidence and auditor export</Heading>
         <Inline space="space.100">
           <Button appearance="default" isDisabled={busy} onClick={onSimulateTamper}>
-            Run Live Tamper-Detection Drill
+            Run tamper-detection drill
           </Button>
-          <Button appearance="primary" isDisabled={busy} onClick={onExportPack}>
-            Generate Offline Audit Evidence Pack (JSON)
-          </Button>
+          {admin && (
+            <Button appearance="primary" isDisabled={busy} onClick={onExportPack}>
+              Export audit evidence pack
+            </Button>
+          )}
         </Inline>
 
         {tamperResult && (
           <SectionMessage
-            appearance={tamperAppearance}
-            title="Cryptographic Tamper-Detection Proof"
+            appearance={tamperResult.before?.valid && !tamperResult.after?.valid ? 'success' : 'warning'}
+            title="Tamper-detection proof"
           >
             <Stack space="space.100">
               <Inline space="space.100">
                 <Lozenge appearance="success" isBold>
-                  BEFORE: {tamperResult.before.valid ? 'VALID' : 'INVALID'}
+                  {`BEFORE: ${tamperResult.before.valid ? 'VALID' : 'INVALID'}`}
                 </Lozenge>
                 <Lozenge appearance="removed" isBold>
-                  AFTER: {tamperResult.after.valid ? 'VALID' : 'TAMPER DETECTED'}
+                  {`AFTER: ${tamperResult.after.valid ? 'VALID' : 'TAMPER DETECTED'}`}
                 </Lozenge>
               </Inline>
               <Text>
-                Mode:{' '}
-                {tamperResult.usedSyntheticSample
-                  ? 'In-Memory Sample Chain (2 links)'
-                  : 'Live Sharded Production Chain'}
+                Chain: {tamperResult.usedSyntheticSample ? 'in-memory 2-link sample (no receipts yet)' : 'live receipt chain'}
               </Text>
-              <Text>Mutation Tested: {tamperResult.mutationDescription}</Text>
-              <Text>
-                Broken at Sequence #{tamperResult.after.brokenAtSequence} | Live KVS Untouched
-              </Text>
+              <Text>{tamperResult.mutationDescription}</Text>
+              <Text>Broken at sequence #{tamperResult.after.brokenAtSequence}</Text>
               {tamperResult.after.errors?.map((e: string, idx: number) => (
                 <Text key={String(idx)}>{e}</Text>
               ))}
@@ -549,33 +739,34 @@ const FleetCommandApp = () => {
         )}
 
         {auditPack && (
-          <SectionMessage
-            appearance="information"
-            title="Offline-Verifiable Audit Evidence Pack"
-          >
+          <SectionMessage appearance="information" title="Audit evidence pack">
             <Stack space="space.100">
               <Text>
-                Receipts: {auditPack.receiptsCount} | Chain Status:{' '}
-                {auditPack.valid ? 'VALID' : 'BROKEN'} | Offline CLI: node scripts/verify-pack.mjs
-                audit-pack.json
+                {auditPack.receiptsCount} receipt(s), chain {auditPack.valid ? 'VALID' : 'BROKEN'}. Copy the JSON below
+                into audit-pack.json, then run: node scripts/verify-pack.mjs audit-pack.json
               </Text>
-              <Text>{auditPack.json}</Text>
+              <CodeBlock language="json" text={auditPack.json} showLineNumbers={false} />
             </Stack>
           </SectionMessage>
         )}
       </Stack>
 
       <Stack space="space.100">
-        <Heading as="h3">4. Fleet Repair Register ({data.repairs.length})</Heading>
+        <Heading as="h3">5. Repair register ({data.repairs.length})</Heading>
         <DynamicTable
-          head={repairsHead}
+          head={{
+            cells: [
+              { key: 'status', content: 'Gate' },
+              { key: 'issue', content: 'Issue' },
+              { key: 'part', content: 'Part / Serial' },
+              { key: 'supplier', content: 'Supplier / Batch' },
+              { key: 'expiry', content: 'Lot expiry' },
+              { key: 'blockers', content: 'Blockers' },
+            ],
+          }}
           rows={repairsRows}
-          emptyView={
-            <Text>
-              No repairs indexed yet. Click Load Aviation MRO Demo Scenario above or log a claim on
-              any Jira repair ticket.
-            </Text>
-          }
+          rowsPerPage={15}
+          emptyView={<Text>No repairs tracked yet. Load the demo scenario or log a part claim on any repair ticket.</Text>}
         />
       </Stack>
     </Stack>

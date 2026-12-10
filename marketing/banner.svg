@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="548" viewBox="0 0 1120 548">
+  <rect width="1120" height="548" fill="#0F2A4A"/>
+  <rect x="0" y="508" width="1120" height="40" fill="#1B4F8A"/>
+  <polygon points="250.00,145.20 354.00,184.20 354.00,270.00 338.40,327.20 302.00,374.00 250.00,405.20 198.00,374.00 161.60,327.20 146.00,270.00 146.00,184.20" fill="#F59E2A"/>
+  <polygon points="264.30,225.80 264.30,192.00 235.70,192.00 235.70,225.80" fill="#0F2A4A"/>
+  <polygon points="291.37,248.86 315.27,224.96 295.04,204.73 271.14,228.63" fill="#0F2A4A"/>
+  <polygon points="294.20,284.30 328.00,284.30 328.00,255.70 294.20,255.70" fill="#0F2A4A"/>
+  <polygon points="271.14,311.37 295.04,335.27 315.27,315.04 291.37,291.14" fill="#0F2A4A"/>
+  <polygon points="235.70,314.20 235.70,348.00 264.30,348.00 264.30,314.20" fill="#0F2A4A"/>
+  <polygon points="208.63,291.14 184.73,315.04 204.96,335.27 228.86,311.37" fill="#0F2A4A"/>
+  <polygon points="205.80,255.70 172.00,255.70 172.00,284.30 205.80,284.30" fill="#0F2A4A"/>
+  <polygon points="228.86,228.63 204.96,204.73 184.73,224.96 208.63,248.86" fill="#0F2A4A"/>
+  <circle cx="250.00" cy="270.00" r="57.20" fill="#0F2A4A"/>
+  <polyline points="218.80,270.00 242.20,293.40 286.40,246.60" fill="none" stroke="#FFFFFF" stroke-width="18.20" stroke-linecap="round" stroke-linejoin="round"/>
+  <g font-family="DejaVu Sans, Helvetica, Arial, sans-serif">
+    <text x="460" y="230" font-size="76" font-weight="bold" fill="#FFFFFF">PartGate</text>
+    <text x="462" y="292" font-size="30" fill="#D6E4F5">No verified part, no second signature,</text>
+    <text x="462" y="334" font-size="30" fill="#D6E4F5">no closed repair.</text>
+    <text x="462" y="404" font-size="22" fill="#F59E2A">Repair-part compliance gate for Jira</text>
+  </g>
+</svg>

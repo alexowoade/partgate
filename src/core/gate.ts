@@ -1,3 +1,5 @@
+import { computeClaimDigest } from './approval';
+import { isValidIsoDate, normalizeBatchCode, normalizeCode } from './normalize';
 import { generateReceipt } from './receipt';
 import type {
   BatchQuarantineRecord,
@@ -8,22 +10,40 @@ import type {
   SupplierRecord,
 } from './types';
 
+export { isValidIsoDate, normalizeBatchCode, normalizeCode } from './normalize';
+
 export interface GateContext {
   suppliers: Record<string, SupplierRecord>;
   serialLedger: Record<string, SerialLedgerEntry>;
   quarantinedBatches?: Record<string, BatchQuarantineRecord>;
 }
 
-const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+/** Account IDs that are placeholders rather than real Atlassian users. */
+const PLACEHOLDER_ACCOUNT_IDS = new Set([
+  'unknown-installer',
+  'rovo-staged-installer',
+  'trigger-auto-staged',
+]);
 
-export function normalizeCode(value: string): string {
-  return value.trim().toUpperCase();
-}
-
-function isValidIsoDate(dateStr: string): boolean {
-  if (!ISO_DATE_RE.test(dateStr)) return false;
-  const parsed = new Date(`${dateStr}T00:00:00.000Z`);
-  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === dateStr;
+/**
+ * Finds a verified installation of the same physical part (part number + serial).
+ * Serials are unique per part number, so the same serial on a different part number is not a reuse.
+ * Ledger entries written before v4 may lack a part number; those match on serial alone.
+ */
+export function findLedgerEntry(
+  ledger: Record<string, SerialLedgerEntry>,
+  partNumber: string,
+  serialNumber: string
+): SerialLedgerEntry | undefined {
+  const pn = normalizeCode(partNumber);
+  const sn = normalizeCode(serialNumber);
+  if (!sn) return undefined;
+  for (const entry of Object.values(ledger)) {
+    if (normalizeCode(entry.serialNumber) !== sn) continue;
+    const entryPn = normalizeCode(entry.partNumber ?? '');
+    if (!entryPn || !pn || entryPn === pn) return entry;
+  }
+  return undefined;
 }
 
 export function evaluatePartGate(
@@ -32,24 +52,32 @@ export function evaluatePartGate(
 ): GateEvaluationResult {
   const failures: GateFailure[] = [];
 
-  const issueKey = claim.issueKey.trim().toUpperCase();
+  const issueKey = normalizeCode(claim.issueKey);
   const partNumber = normalizeCode(claim.partNumber);
   const serialNumber = normalizeCode(claim.serialNumber);
   const supplierId = normalizeCode(claim.supplierId);
-  const batchCode = normalizeCode(claim.batchCode ?? 'N/A');
+  const batchCode = normalizeBatchCode(claim.batchCode);
   const lotExpiryDate = claim.lotExpiryDate?.trim() || undefined;
-  const installerAccountId = claim.installerAccountId.trim();
+  const installerAccountId = String(claim.installerAccountId ?? '').trim();
   const approverAccountId = claim.approverAccountId?.trim() ?? '';
 
-  if (!issueKey || !partNumber || !serialNumber || !supplierId || !installerAccountId) {
+  if (
+    !issueKey ||
+    !partNumber ||
+    !serialNumber ||
+    !supplierId ||
+    !installerAccountId ||
+    PLACEHOLDER_ACCOUNT_IDS.has(installerAccountId)
+  ) {
     failures.push({
       code: 'INVALID_CLAIM_FIELDS',
-      message: 'Issue key, part number, serial number, supplier ID, and installer are required.',
+      message:
+        'Issue key, part number, serial number, supplier ID, and an identified installer are required.',
     });
   }
 
   if (serialNumber) {
-    const existing = context.serialLedger[serialNumber];
+    const existing = findLedgerEntry(context.serialLedger, partNumber, serialNumber);
     if (existing && normalizeCode(existing.issueKey) !== issueKey) {
       failures.push({
         code: 'DUPLICATE_SERIAL',
@@ -83,7 +111,7 @@ export function evaluatePartGate(
     }
   }
 
-  if (batchCode && batchCode !== 'N/A' && context.quarantinedBatches) {
+  if (batchCode !== 'N/A' && context.quarantinedBatches) {
     const batchRecord = context.quarantinedBatches[batchCode];
     if (batchRecord && batchRecord.status === 'QUARANTINED') {
       failures.push({
@@ -127,6 +155,12 @@ export function evaluatePartGate(
     failures.push({
       code: 'SELF_APPROVAL_FORBIDDEN',
       message: 'The installer cannot act as the second-person approver.',
+    });
+  } else if (claim.approvedClaimDigest !== computeClaimDigest(claim)) {
+    failures.push({
+      code: 'STALE_APPROVAL',
+      message:
+        'Claim details changed after the second-person sign-off. The approver must re-inspect and sign off again.',
     });
   }
 

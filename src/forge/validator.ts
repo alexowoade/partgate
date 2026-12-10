@@ -1,9 +1,13 @@
 import { evaluatePartGate, normalizeCode } from '../core/gate';
+import { sameReceiptContent } from '../core/receipt';
+import type { ChainedReceipt, VerificationReceipt } from '../core/types';
 import {
   appendChainedReceipt,
   getGateContext,
   getPartClaim,
-  recordSerialInLedger,
+  getRecallTicket,
+  getStoredReceipt,
+  lockSerialInLedger,
 } from './storage';
 import { stampVerificationCertificate } from './witness';
 
@@ -13,54 +17,86 @@ interface ValidatorEvent {
   };
 }
 
-export async function run(event: ValidatorEvent) {
-  const issueKey = event?.issue?.key;
+interface ValidatorResult {
+  result: boolean;
+  errorMessage?: string;
+}
+
+function blocked(message: string): ValidatorResult {
+  return { result: false, errorMessage: `PartGate BLOCKED: ${message}` };
+}
+
+function isChained(receipt: ChainedReceipt | VerificationReceipt | null): receipt is ChainedReceipt {
+  return Boolean(receipt && 'chainHash' in receipt && receipt.chainHash);
+}
+
+/**
+ * Jira workflow validator. Fails closed: any missing data, rule failure, or unexpected
+ * error blocks the transition. Side effects run in an order that is safe to retry:
+ *   1. lock the serial (atomic; a concurrent close of the same part loses here)
+ *   2. append the receipt to the hash chain, or reuse the existing receipt on a retry
+ *   3. post the witness certificate comment (best effort, idempotent)
+ */
+export async function run(event: ValidatorEvent): Promise<ValidatorResult> {
+  const issueKey = normalizeCode(event?.issue?.key ?? '');
   if (!issueKey) {
-    return {
-      result: false,
-      errorMessage: 'PartGate: Unable to resolve Jira issue key for validation.',
-    };
+    return blocked('Unable to resolve the Jira issue key for validation.');
   }
 
-  const claim = await getPartClaim(issueKey);
-  if (!claim) {
-    return {
-      result: false,
-      errorMessage:
-        'PartGate BLOCKED: No replacement part claim logged. Open the PartGate Verification panel to log part details and obtain second-person sign-off.',
-    };
+  try {
+    const claim = await getPartClaim(issueKey);
+    if (!claim) {
+      if (await getRecallTicket(issueKey)) {
+        return { result: true };
+      }
+      return blocked(
+        '[NO_CLAIM_LOGGED] No replacement part claim is logged. Open the PartGate Verification panel to log part details and obtain second-person sign-off.'
+      );
+    }
+
+    const evaluatedAt = new Date().toISOString();
+    const [context, storedReceipt] = await Promise.all([
+      getGateContext(),
+      getStoredReceipt(issueKey),
+    ]);
+    const evaluation = evaluatePartGate({ ...claim, evaluatedAt }, context);
+
+    if (!evaluation.allowed || !evaluation.receipt) {
+      return blocked(evaluation.failures.map((f) => `[${f.code}] ${f.message}`).join(' | '));
+    }
+
+    // Re-closing an issue with an unchanged, already-receipted claim reuses that receipt.
+    const reuse =
+      isChained(storedReceipt) && sameReceiptContent(storedReceipt.payload, evaluation.receipt.payload)
+        ? storedReceipt
+        : null;
+    const receiptHash = reuse ? reuse.sha256 : evaluation.receipt.sha256;
+    const payload = evaluation.receipt.payload;
+
+    const lock = await lockSerialInLedger({
+      serialNumber: payload.serialNumber,
+      partNumber: payload.partNumber,
+      issueKey,
+      supplierId: payload.supplierId,
+      batchCode: payload.batchCode,
+      receiptHash,
+      recordedAt: reuse ? reuse.payload.evaluatedAt : evaluatedAt,
+    });
+    if (!lock.locked) {
+      return blocked(
+        `[DUPLICATE_SERIAL] Serial ${payload.serialNumber} was locked to ${lock.existing.issueKey} by a concurrent close.`
+      );
+    }
+
+    const chained = reuse ?? (await appendChainedReceipt(evaluation.receipt));
+    await stampVerificationCertificate(issueKey, chained);
+
+    return { result: true };
+  } catch (err: unknown) {
+    const detail = err instanceof Error ? err.message : String(err);
+    console.error(`[PartGate validator] ${issueKey}: ${detail}`);
+    return blocked(
+      `Verification could not complete (${detail.slice(0, 160)}). The close was blocked to stay safe. Retry in a moment.`
+    );
   }
-
-  const context = await getGateContext();
-  const evaluation = evaluatePartGate(
-    { ...claim, evaluatedAt: new Date().toISOString() },
-    context
-  );
-
-  if (!evaluation.allowed || !evaluation.receipt) {
-    const summary = evaluation.failures
-      .map((f) => `[${f.code}] ${f.message}`)
-      .join(' | ');
-    return {
-      result: false,
-      errorMessage: `PartGate BLOCKED: ${summary}`,
-    };
-  }
-
-  // Append to sharded tamper-evident hash chain, lock serial in ledger, and anchor witness comment in Jira
-  const chained = await appendChainedReceipt(evaluation.receipt);
-  await Promise.all([
-    recordSerialInLedger({
-      serialNumber: normalizeCode(claim.serialNumber),
-      partNumber: normalizeCode(claim.partNumber),
-      issueKey: normalizeCode(issueKey),
-      supplierId: normalizeCode(claim.supplierId),
-      batchCode: normalizeCode(claim.batchCode ?? 'N/A'),
-      receiptHash: chained.sha256,
-      recordedAt: chained.payload.evaluatedAt,
-    }),
-    stampVerificationCertificate(issueKey, chained),
-  ]);
-
-  return { result: true };
 }

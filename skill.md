@@ -1,19 +1,33 @@
-# PartGate MCP Skill
+# PartGate MCP tools
 
-Use this skill to verify replacement parts, inspect supplier risk history, audit cross-project repair exposure via Atlassian Teamwork Graph, and stage repair claims in Jira before a technician attempts to close a repair ticket.
+PartGate exposes 8 tools through the `partgate-mcp` Rovo MCP server and the PartGate Investigator agent. The full agent procedure lives in [skills/partgate-compliance/SKILL.md](skills/partgate-compliance/SKILL.md), which is deployed as a `rovo:skill`.
 
-## Security Boundary
-PartGate enforces a **deterministic Jira workflow validator**. Agents using this skill can investigate, audit graph exposure, stage claims, and draft escalations, but **cannot** approve repairs, override duplicate serial blocks, or bypass second-person sign-off.
+## Security boundary
+PartGate enforces closure with a deterministic Jira workflow validator. Agents can investigate, stage claims, and draft escalations. They **cannot** approve repairs, sign off, clear quarantines, or bypass the validator.
 
-## Available MCP Tools
-1. `check-part-gate` (`issueKey`): Evaluates duplicate serials, supplier status, and second-person sign-off. Returns `allowed` and exact deterministic failure codes (`DUPLICATE_SERIAL`, `FLAGGED_SUPPLIER`, `MISSING_SECOND_APPROVER`, `SELF_APPROVAL_FORBIDDEN`).
-2. `get-supplier-history` (`supplierId`): Returns supplier approval/flag status, prior verified ledger repairs, and live Teamwork Graph cross-ticket exposure for that supplier.
-3. `audit-repair-graph` (`supplierId?`): Traverses Atlassian Teamwork Graph (`atlassianUserReportedJiraWorkItems` + `atlassianUserAssignedJiraWorkItems`) and cross-references each work item against PartGate claims to surface blocked repairs, flagged-supplier exposure, and duplicate serial reuse across Jira projects.
-4. `stage-part-claim` (`issueKey`, `partNumber`, `serialNumber`, `supplierId`, `batchCode?`): Extracts and saves structured part details onto a Jira ticket for verification.
-5. `draft-escalation` (`issueKey`, `summary`): Posts an advisory escalation comment on the Jira ticket for a human second-person approver.
+- Identity comes from the invocation context, never from tool inputs.
+- Every issue-scoped tool checks the caller's Jira permissions first and returns `PERMISSION_DENIED` otherwise.
+- Fleet-wide results only include projects the caller can browse, and report how many items were hidden.
+- No tool can write approval fields. Staging changed part details clears any existing sign-off.
 
-## Recommended Agent Workflow
-1. Call `stage-part-claim` when given unstructured repair notes or invoice text.
-2. Call `check-part-gate` to inspect all deterministic blockers on the current ticket.
-3. Call `audit-repair-graph` (optionally filtered by `supplierId`) or `get-supplier-history` to check cross-project Teamwork Graph exposure.
-4. If the gate is blocked, call `draft-escalation` citing the exact failure codes so a human supervisor can review.
+## Tools
+
+| Tool | Inputs | Permission | Effect |
+| :--- | :--- | :--- | :--- |
+| `check-part-gate` | `issueKey` | Browse | Read-only. Returns `allowed` plus failure codes. |
+| `get-repair-context` | `issueKey` | Browse | Read-only. Teamwork Graph goals linked to the repair and people in linked teams who could inspect it. |
+| `stage-part-claim` | `issueKey`, `partNumber`, `serialNumber`, `supplierId`, `batchCode?`, `lotExpiryDate?` | Browse + Edit | Saves the claim. The caller becomes the installer of record. |
+| `get-supplier-history` | `supplierId` | Browse (filters results) | Read-only. Supplier status, recall exposure, Teamwork Graph exposure. |
+| `audit-repair-graph` | `supplierId?` | The caller's own graph | Read-only. Reported and assigned repairs with gate status. |
+| `preview-recall-blast-radius` | `targetType` (BATCH or SUPPLIER), `targetValue`, `reason?` | Browse (filters results) | Read-only. Closed recalls versus open blocked repairs. |
+| `verify-receipt-chain` | none | Any user | Read-only. Recomputes every SHA-256 link from GENESIS. |
+| `draft-escalation` | `issueKey`, `summary` | Browse + Add Comments | Posts an advisory comment as the caller. |
+
+## Failure codes
+`NO_CLAIM_LOGGED`, `INVALID_CLAIM_FIELDS`, `DUPLICATE_SERIAL`, `UNKNOWN_SUPPLIER`, `FLAGGED_SUPPLIER`, `QUARANTINED_BATCH`, `EXPIRED_PART_LOT`, `MISSING_SECOND_APPROVER`, `SELF_APPROVAL_FORBIDDEN`, `STALE_APPROVAL`. See [failure-codes.md](skills/partgate-compliance/references/failure-codes.md) for what each means and the human action it requires.
+
+## Recommended workflow
+1. `check-part-gate` on the ticket.
+2. If no claim is logged, extract details from the notes and call `stage-part-claim`.
+3. Investigate blockers with `get-supplier-history`, `preview-recall-blast-radius`, or `audit-repair-graph`.
+4. Call `draft-escalation` citing the exact codes so a human approver can act.

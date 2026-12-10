@@ -1,103 +1,223 @@
 import { kvs } from '@forge/kvs';
-import { normalizeCode, type GateContext } from '../core/gate';
+import { claimContentChanged, stripApproval } from '../core/approval';
+import { findLedgerEntry, normalizeCode, type GateContext } from '../core/gate';
 import { appendToReceiptChain, GENESIS_HASH } from '../core/receipt';
 import type {
+  AppSettings,
   BatchQuarantineRecord,
   ChainedReceipt,
   PartClaim,
+  RecallTicketRecord,
   SerialLedgerEntry,
   SupplierRecord,
   VerificationReceipt,
 } from '../core/types';
 
-const SUPPLIERS_KEY = 'partgate:suppliers';
+/*
+ * Storage layout (v4)
+ * -------------------
+ * Every record lives under its own key and collections are read with prefix queries.
+ * There are no shared index arrays, so concurrent writers cannot drop each other's entries.
+ * Keys that must be unique (serial locks, chain slots) are written with keyPolicy FAIL_IF_EXISTS,
+ * which makes the write itself the lock.
+ *
+ * Pre-v4 keys (whole-map suppliers/batches/ledger, index arrays, single-array chain) are still read
+ * and merged so data from earlier installs keeps working.
+ */
+
+const SETTINGS_KEY = 'partgate:settings';
+const LEGACY_SUPPLIERS_KEY = 'partgate:suppliers';
 const LEGACY_LEDGER_KEY = 'partgate:ledger';
-const SERIAL_INDEX_KEY = 'partgate:serial-index';
-const BATCHES_KEY = 'partgate:batches';
-const CLAIM_INDEX_KEY = 'partgate:claim-index';
+const LEGACY_BATCHES_KEY = 'partgate:batches';
 const LEGACY_CHAIN_KEY = 'partgate:receipt-chain';
 const CHAIN_HEAD_KEY = 'partgate:chain:head';
 
-const serialItemKey = (sn: string) => `partgate:serial:${normalizeCode(sn)}`;
-const chainItemKey = (seq: number) => `partgate:chain:item:${seq}`;
-const claimKey = (issueKey: string) => `partgate:claim:${normalizeCode(issueKey)}`;
+const SUPPLIER_PREFIX = 'partgate:supplier:';
+const BATCH_PREFIX = 'partgate:batch:';
+const SERIAL_PREFIX = 'partgate:serial:';
+const CLAIM_PREFIX = 'partgate:claim:';
+const CHAIN_ITEM_PREFIX = 'partgate:chain:item:';
+const RECALL_TICKET_PREFIX = 'partgate:recall-ticket:';
+
+const supplierKey = (id: string) => `${SUPPLIER_PREFIX}${normalizeCode(id)}`;
+const batchKey = (code: string) => `${BATCH_PREFIX}${normalizeCode(code)}`;
+const serialLockKey = (pn: string, sn: string) =>
+  `${SERIAL_PREFIX}${normalizeCode(pn)}::${normalizeCode(sn)}`;
+const chainItemKey = (seq: number) => `${CHAIN_ITEM_PREFIX}${seq}`;
+const claimKey = (issueKey: string) => `${CLAIM_PREFIX}${normalizeCode(issueKey)}`;
 const receiptKey = (issueKey: string) => `partgate:receipt:${normalizeCode(issueKey)}`;
 const autoWarnKey = (issueKey: string) => `partgate:autowarn:${normalizeCode(issueKey)}`;
 const witnessKey = (issueKey: string) => `partgate:witness:${normalizeCode(issueKey)}`;
+const recallTicketKey = (issueKey: string) => `${RECALL_TICKET_PREFIX}${normalizeCode(issueKey)}`;
+
+const MAX_CHAIN_APPEND_ATTEMPTS = 12;
 
 interface ChainHeadMeta {
   length: number;
   headHash: string;
 }
 
-export async function getSuppliers(): Promise<Record<string, SupplierRecord>> {
-  return (await kvs.get<Record<string, SupplierRecord>>(SUPPLIERS_KEY)) ?? {};
-}
-
-export async function saveSuppliers(suppliers: Record<string, SupplierRecord>): Promise<void> {
-  await kvs.set(SUPPLIERS_KEY, suppliers);
-}
-
-export async function getQuarantinedBatches(): Promise<Record<string, BatchQuarantineRecord>> {
-  return (await kvs.get<Record<string, BatchQuarantineRecord>>(BATCHES_KEY)) ?? {};
-}
-
-export async function saveQuarantinedBatches(
-  batches: Record<string, BatchQuarantineRecord>
-): Promise<void> {
-  await kvs.set(BATCHES_KEY, batches);
-}
-
-export async function setBatchQuarantine(
-  record: BatchQuarantineRecord
-): Promise<Record<string, BatchQuarantineRecord>> {
-  const batches = await getQuarantinedBatches();
-  const key = normalizeCode(record.batchCode);
-  batches[key] = { ...record, batchCode: key };
-  await saveQuarantinedBatches(batches);
-  return batches;
-}
-
-export async function getSerialLedger(): Promise<Record<string, SerialLedgerEntry>> {
-  const [legacy, index] = await Promise.all([
-    kvs.get<Record<string, SerialLedgerEntry>>(LEGACY_LEDGER_KEY),
-    kvs.get<string[]>(SERIAL_INDEX_KEY),
-  ]);
-
-  const merged: Record<string, SerialLedgerEntry> = { ...(legacy ?? {}) };
-  const keys = index ?? [];
-  if (keys.length > 0) {
-    const entries = await Promise.all(
-      keys.map((sn) => kvs.get<SerialLedgerEntry>(serialItemKey(sn)))
-    );
-    for (const entry of entries) {
-      if (entry?.serialNumber) {
-        merged[normalizeCode(entry.serialNumber)] = entry;
-      }
+async function listByPrefix<T>(prefix: string): Promise<Array<{ key: string; value: T }>> {
+  const out: Array<{ key: string; value: T }> = [];
+  let cursor: string | undefined;
+  do {
+    let query = kvs
+      .query()
+      .where('key', { condition: 'BEGINS_WITH', values: [prefix] })
+      .limit(100);
+    if (cursor) query = query.cursor(cursor);
+    const page = await query.getMany<T>();
+    for (const item of page.results) {
+      out.push({ key: item.key, value: item.value });
     }
+    cursor = page.nextCursor;
+  } while (cursor);
+  return out;
+}
+
+/**
+ * Writes a key only if it does not exist yet. Returns false when another writer got there first.
+ */
+async function setIfAbsent<T>(key: string, value: T): Promise<boolean> {
+  try {
+    await kvs.set(key, value, { keyPolicy: 'FAIL_IF_EXISTS' });
+    return true;
+  } catch (err) {
+    const existing = await kvs.get(key);
+    if (existing !== undefined && existing !== null) return false;
+    throw err;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Settings
+// ---------------------------------------------------------------------------
+
+export async function getSettings(): Promise<AppSettings> {
+  return (await kvs.get<AppSettings>(SETTINGS_KEY)) ?? {};
+}
+
+export async function saveSettings(settings: AppSettings): Promise<void> {
+  await kvs.set(SETTINGS_KEY, settings);
+}
+
+// ---------------------------------------------------------------------------
+// Supplier directory and batch quarantine registry
+// ---------------------------------------------------------------------------
+
+export async function getSuppliers(): Promise<Record<string, SupplierRecord>> {
+  const [legacy, items] = await Promise.all([
+    kvs.get<Record<string, SupplierRecord>>(LEGACY_SUPPLIERS_KEY),
+    listByPrefix<SupplierRecord>(SUPPLIER_PREFIX),
+  ]);
+  const merged: Record<string, SupplierRecord> = {};
+  for (const rec of Object.values(legacy ?? {})) {
+    merged[normalizeCode(rec.supplierId)] = rec;
+  }
+  for (const { value } of items) {
+    merged[normalizeCode(value.supplierId)] = value;
   }
   return merged;
 }
 
-export async function recordSerialInLedger(entry: SerialLedgerEntry): Promise<void> {
-  const sn = normalizeCode(entry.serialNumber);
-  const normalizedEntry: SerialLedgerEntry = {
+export async function upsertSupplier(record: SupplierRecord): Promise<SupplierRecord> {
+  const normalized: SupplierRecord = { ...record, supplierId: normalizeCode(record.supplierId) };
+  await kvs.set(supplierKey(normalized.supplierId), normalized);
+  return normalized;
+}
+
+export async function upsertSuppliers(records: SupplierRecord[]): Promise<void> {
+  await Promise.all(records.map((r) => upsertSupplier(r)));
+}
+
+export async function getQuarantinedBatches(): Promise<Record<string, BatchQuarantineRecord>> {
+  const [legacy, items] = await Promise.all([
+    kvs.get<Record<string, BatchQuarantineRecord>>(LEGACY_BATCHES_KEY),
+    listByPrefix<BatchQuarantineRecord>(BATCH_PREFIX),
+  ]);
+  const merged: Record<string, BatchQuarantineRecord> = {};
+  for (const rec of Object.values(legacy ?? {})) {
+    merged[normalizeCode(rec.batchCode)] = rec;
+  }
+  for (const { value } of items) {
+    merged[normalizeCode(value.batchCode)] = value;
+  }
+  return merged;
+}
+
+export async function setBatchQuarantine(record: BatchQuarantineRecord): Promise<void> {
+  const code = normalizeCode(record.batchCode);
+  await kvs.set(batchKey(code), { ...record, batchCode: code });
+}
+
+// ---------------------------------------------------------------------------
+// Serial ledger (one key per part number + serial, written once)
+// ---------------------------------------------------------------------------
+
+export async function getSerialLedger(): Promise<Record<string, SerialLedgerEntry>> {
+  const [legacy, items] = await Promise.all([
+    kvs.get<Record<string, SerialLedgerEntry>>(LEGACY_LEDGER_KEY),
+    listByPrefix<SerialLedgerEntry>(SERIAL_PREFIX),
+  ]);
+
+  const merged: Record<string, SerialLedgerEntry> = {};
+  for (const entry of Object.values(legacy ?? {})) {
+    if (entry?.serialNumber) merged[normalizeCode(entry.serialNumber)] = entry;
+  }
+  for (const { key, value } of items) {
+    if (value?.serialNumber) merged[key.slice(SERIAL_PREFIX.length)] = value;
+  }
+  return merged;
+}
+
+export type SerialLockResult =
+  | { locked: true; entry: SerialLedgerEntry }
+  | { locked: false; existing: SerialLedgerEntry };
+
+/**
+ * Atomically binds a physical part (part number + serial) to one Jira issue.
+ * Idempotent for the same issue; returns the conflicting entry when another issue already holds it.
+ */
+export async function lockSerialInLedger(entry: SerialLedgerEntry): Promise<SerialLockResult> {
+  const normalized: SerialLedgerEntry = {
     ...entry,
-    serialNumber: sn,
+    serialNumber: normalizeCode(entry.serialNumber),
     partNumber: normalizeCode(entry.partNumber),
     issueKey: normalizeCode(entry.issueKey),
     ...(entry.supplierId ? { supplierId: normalizeCode(entry.supplierId) } : {}),
     ...(entry.batchCode ? { batchCode: normalizeCode(entry.batchCode) } : {}),
   };
 
-  const existingIndex = (await kvs.get<string[]>(SERIAL_INDEX_KEY)) ?? [];
-  const nextIndex = existingIndex.includes(sn) ? existingIndex : [...existingIndex, sn];
-
-  await Promise.all([
-    kvs.set(serialItemKey(sn), normalizedEntry),
-    kvs.set(SERIAL_INDEX_KEY, nextIndex),
+  // Entries written before v4 are keyed differently; honour them first.
+  const [legacyMap, v3Entry] = await Promise.all([
+    kvs.get<Record<string, SerialLedgerEntry>>(LEGACY_LEDGER_KEY),
+    kvs.get<SerialLedgerEntry>(`${SERIAL_PREFIX}${normalized.serialNumber}`),
   ]);
+  const legacy = findLedgerEntry(
+    { ...(legacyMap ?? {}), ...(v3Entry ? { v3: v3Entry } : {}) },
+    normalized.partNumber,
+    normalized.serialNumber
+  );
+  if (legacy && normalizeCode(legacy.issueKey) !== normalized.issueKey) {
+    return { locked: false, existing: legacy };
+  }
+
+  const key = serialLockKey(normalized.partNumber, normalized.serialNumber);
+  if (await setIfAbsent(key, normalized)) {
+    return { locked: true, entry: normalized };
+  }
+
+  const existing = await kvs.get<SerialLedgerEntry>(key);
+  if (existing && normalizeCode(existing.issueKey) === normalized.issueKey) {
+    await kvs.set(key, normalized);
+    return { locked: true, entry: normalized };
+  }
+  return { locked: false, existing: existing as SerialLedgerEntry };
 }
+
+// ---------------------------------------------------------------------------
+// Part claims
+// ---------------------------------------------------------------------------
 
 export async function getGateContext(): Promise<GateContext> {
   const [suppliers, serialLedger, quarantinedBatches] = await Promise.all([
@@ -108,49 +228,65 @@ export async function getGateContext(): Promise<GateContext> {
   return { suppliers, serialLedger, quarantinedBatches };
 }
 
-export async function getTrackedIssueKeys(): Promise<string[]> {
-  return (await kvs.get<string[]>(CLAIM_INDEX_KEY)) ?? [];
-}
-
-async function indexIssueKeys(issueKeys: string[]): Promise<void> {
-  const existing = await getTrackedIssueKeys();
-  const merged = new Set(existing.map(normalizeCode));
-  let changed = false;
-
-  for (const key of issueKeys) {
-    const normalized = normalizeCode(key);
-    if (normalized && !merged.has(normalized)) {
-      merged.add(normalized);
-      changed = true;
-    }
-  }
-
-  if (changed) {
-    await kvs.set(CLAIM_INDEX_KEY, Array.from(merged));
-  }
-}
-
 export async function getPartClaim(issueKey: string): Promise<PartClaim | null> {
   return (await kvs.get<PartClaim>(claimKey(issueKey))) ?? null;
 }
 
-export async function savePartClaim(claim: PartClaim): Promise<void> {
-  const normalizedKey = normalizeCode(claim.issueKey);
-  await kvs.set(claimKey(normalizedKey), { ...claim, issueKey: normalizedKey });
-  await indexIssueKeys([normalizedKey]);
+export interface SaveClaimOptions {
+  /**
+   * Only the human sign-off resolver and the demo seeder may write approval fields.
+   * Every other writer has approval fields ignored: the existing approval is kept when the
+   * claim content is unchanged and dropped when it changed.
+   */
+  allowApproval?: boolean;
 }
 
-export async function savePartClaimsBatch(claims: PartClaim[]): Promise<void> {
-  const normalized = claims.map((c) => ({ ...c, issueKey: normalizeCode(c.issueKey) }));
-  await Promise.all(normalized.map((c) => kvs.set(claimKey(c.issueKey), c)));
-  await indexIssueKeys(normalized.map((c) => c.issueKey));
+export interface SaveClaimResult {
+  claim: PartClaim;
+  approvalCleared: boolean;
+}
+
+export async function savePartClaim(
+  claim: PartClaim,
+  options: SaveClaimOptions = {}
+): Promise<SaveClaimResult> {
+  const normalizedKey = normalizeCode(claim.issueKey);
+  const incoming: PartClaim = { ...claim, issueKey: normalizedKey };
+
+  let toSave: PartClaim;
+  let approvalCleared = false;
+
+  if (options.allowApproval) {
+    toSave = incoming;
+  } else {
+    const existing = await getPartClaim(normalizedKey);
+    const base = stripApproval(incoming);
+    if (existing?.approverAccountId && !claimContentChanged(existing, incoming)) {
+      toSave = {
+        ...base,
+        approverAccountId: existing.approverAccountId,
+        approvedAt: existing.approvedAt,
+        approvedClaimDigest: existing.approvedClaimDigest,
+        approvalBasis: existing.approvalBasis,
+      };
+    } else {
+      toSave = base;
+      approvalCleared = Boolean(existing?.approverAccountId);
+    }
+  }
+
+  await kvs.set(claimKey(normalizedKey), toSave);
+  return { claim: toSave, approvalCleared };
 }
 
 export async function getAllPartClaims(): Promise<PartClaim[]> {
-  const keys = await getTrackedIssueKeys();
-  const claims = await Promise.all(keys.map((k) => getPartClaim(k)));
-  return claims.filter((c): c is PartClaim => c !== null);
+  const items = await listByPrefix<PartClaim>(CLAIM_PREFIX);
+  return items.map((i) => i.value).filter((c): c is PartClaim => Boolean(c?.issueKey));
 }
+
+// ---------------------------------------------------------------------------
+// Receipts and the append-only hash chain
+// ---------------------------------------------------------------------------
 
 export async function getStoredReceipt(
   issueKey: string
@@ -166,52 +302,82 @@ export async function saveStoredReceipt(
 }
 
 export async function getReceiptChain(): Promise<ChainedReceipt[]> {
-  const head = await kvs.get<ChainHeadMeta>(CHAIN_HEAD_KEY);
-  if (head && head.length > 0) {
-    const seqs = Array.from({ length: head.length }, (_, idx) => idx + 1);
-    const items = await Promise.all(
-      seqs.map((seq) => kvs.get<ChainedReceipt>(chainItemKey(seq)))
-    );
-    return items.filter((item): item is ChainedReceipt => Boolean(item));
+  const items = await listByPrefix<ChainedReceipt>(CHAIN_ITEM_PREFIX);
+  if (items.length > 0) {
+    return items
+      .map((i) => i.value)
+      .filter((r): r is ChainedReceipt => Boolean(r))
+      .sort((a, b) => a.sequenceNumber - b.sequenceNumber);
   }
   return (await kvs.get<ChainedReceipt[]>(LEGACY_CHAIN_KEY)) ?? [];
 }
 
-export async function saveReceiptChain(chain: ChainedReceipt[]): Promise<void> {
-  const head: ChainHeadMeta = {
-    length: chain.length,
-    headHash: chain.length > 0 ? chain[chain.length - 1].chainHash : GENESIS_HASH,
-  };
-  await Promise.all([
-    ...chain.map((entry) => kvs.set(chainItemKey(entry.sequenceNumber), entry)),
-    kvs.set(CHAIN_HEAD_KEY, head),
-  ]);
+async function migrateLegacyChainIfNeeded(): Promise<void> {
+  const items = await listByPrefix<ChainedReceipt>(CHAIN_ITEM_PREFIX);
+  if (items.length > 0) return;
+  const legacy = (await kvs.get<ChainedReceipt[]>(LEGACY_CHAIN_KEY)) ?? [];
+  for (const entry of legacy) {
+    await setIfAbsent(chainItemKey(entry.sequenceNumber), entry);
+  }
 }
 
+/**
+ * Appends a receipt to the hash chain. Each sequence slot is claimed with FAIL_IF_EXISTS, so two
+ * concurrent closes can never write the same slot; the loser re-reads the chain and retries.
+ */
 export async function appendChainedReceipt(
   receipt: VerificationReceipt
 ): Promise<ChainedReceipt> {
-  const existingChain = await getReceiptChain();
-  const { chain, entry, appended } = appendToReceiptChain(existingChain, receipt);
+  await migrateLegacyChainIfNeeded();
 
-  if (appended) {
-    const head = await kvs.get<ChainHeadMeta>(CHAIN_HEAD_KEY);
-    if (!head && existingChain.length > 0) {
-      await saveReceiptChain(chain);
-    } else {
+  for (let attempt = 0; attempt < MAX_CHAIN_APPEND_ATTEMPTS; attempt++) {
+    const existingChain = await getReceiptChain();
+    const { chain, entry, appended } = appendToReceiptChain(existingChain, receipt);
+
+    if (!appended || (await setIfAbsent(chainItemKey(entry.sequenceNumber), entry))) {
+      const head: ChainHeadMeta = {
+        length: chain.length,
+        headHash: chain.length > 0 ? chain[chain.length - 1].chainHash : GENESIS_HASH,
+      };
       await Promise.all([
-        kvs.set(chainItemKey(entry.sequenceNumber), entry),
-        kvs.set(CHAIN_HEAD_KEY, {
-          length: chain.length,
-          headHash: entry.chainHash,
-        } as ChainHeadMeta),
+        kvs.set(CHAIN_HEAD_KEY, head),
+        saveStoredReceipt(receipt.payload.issueKey, entry),
       ]);
+      return entry;
     }
+
+    // Lost the slot to a concurrent close. Back off with jitter so retries do not stay in lockstep.
+    await new Promise((resolve) => setTimeout(resolve, Math.random() * 40 * (attempt + 1)));
   }
 
-  await saveStoredReceipt(receipt.payload.issueKey, entry);
-  return entry;
+  throw new Error(
+    `PartGate could not append to the receipt chain after ${MAX_CHAIN_APPEND_ATTEMPTS} attempts (high contention).`
+  );
 }
+
+// ---------------------------------------------------------------------------
+// Recall remediation tickets (exempt from the claim requirement)
+// ---------------------------------------------------------------------------
+
+export async function markRecallTicket(record: RecallTicketRecord): Promise<void> {
+  await kvs.set(recallTicketKey(record.issueKey), {
+    ...record,
+    issueKey: normalizeCode(record.issueKey),
+  });
+}
+
+export async function getRecallTicket(issueKey: string): Promise<RecallTicketRecord | null> {
+  return (await kvs.get<RecallTicketRecord>(recallTicketKey(issueKey))) ?? null;
+}
+
+export async function getRecallTicketKeys(): Promise<Set<string>> {
+  const items = await listByPrefix<RecallTicketRecord>(RECALL_TICKET_PREFIX);
+  return new Set(items.map((i) => i.key.slice(RECALL_TICKET_PREFIX.length)));
+}
+
+// ---------------------------------------------------------------------------
+// Idempotency markers for comments
+// ---------------------------------------------------------------------------
 
 export async function getLastAutoWarnHash(issueKey: string): Promise<string | null> {
   return (await kvs.get<string>(autoWarnKey(issueKey))) ?? null;

@@ -1,102 +1,259 @@
 import Resolver from '@forge/resolver';
+import { applyApproval, claimContentChanged, isApprovalCurrent } from '../core/approval';
 import { evaluatePartGate } from '../core/gate';
 import { verifyReceipt } from '../core/receipt';
 import type { PartClaim } from '../core/types';
+import { normalizeIssueKey, validateClaimInput } from '../core/validation';
+import {
+  authorizeApprover,
+  errorMessage,
+  PermissionDeniedError,
+  requireIssuePermissions,
+  resolveCallerAccountId,
+} from './authz';
 import {
   getGateContext,
   getPartClaim,
+  getRecallTicket,
+  getSettings,
   getStoredReceipt,
   savePartClaim,
 } from './storage';
-import { auditUserRepairGraph } from './teamworkGraph';
+import { auditUserRepairGraph, isNeedsAuthError } from './teamworkGraph';
+import { cloudIdFromContext, getLinkedGoals, getSuggestedApprovers } from './graphContext';
+import { addComment, doc } from './jira';
 
 const resolver = new Resolver();
 
-resolver.define('getGateState', async ({ context }) => {
-  const issueKey = String(context.extension.issue.key);
-  const [claim, gateContext, storedReceipt] = await Promise.all([
-    getPartClaim(issueKey),
-    getGateContext(),
-    getStoredReceipt(issueKey),
-  ]);
+function issueKeyFrom(context: any): string {
+  const key = normalizeIssueKey(context?.extension?.issue?.key);
+  if (!key) throw new Error('PartGate panel could not read the issue key from its context.');
+  return key;
+}
 
-  const evaluation = claim
-    ? evaluatePartGate({ ...claim, evaluatedAt: new Date().toISOString() }, gateContext)
-    : null;
-
-  return {
-    issueKey,
-    currentUserAccountId: context.accountId ?? '',
-    claim,
-    evaluation,
-    storedReceipt,
-    suppliers: Object.values(gateContext.suppliers),
-  };
-});
-
-resolver.define('getGraphAudit', async ({ context }) => {
-  return auditUserRepairGraph({ accountId: context.accountId ?? undefined });
-});
-
-resolver.define('saveClaim', async ({ payload, context }) => {
-  const issueKey = String(context.extension.issue.key);
-  const existing = await getPartClaim(issueKey);
-  const lotExpiryDate = String(payload.lotExpiryDate ?? '').trim() || undefined;
-
-  const claim: PartClaim = {
-    issueKey,
-    partNumber: String(payload.partNumber ?? ''),
-    serialNumber: String(payload.serialNumber ?? ''),
-    supplierId: String(payload.supplierId ?? ''),
-    batchCode: String(payload.batchCode ?? ''),
-    ...(lotExpiryDate ? { lotExpiryDate } : {}),
-    installerAccountId:
-      existing?.installerAccountId || String(context.accountId ?? 'unknown-installer'),
-    approverAccountId: existing?.approverAccountId,
-    evaluatedAt: new Date().toISOString(),
-  };
-
-  await savePartClaim(claim);
-  const gateContext = await getGateContext();
-  const evaluation = evaluatePartGate(claim, gateContext);
-
-  return { claim, evaluation };
-});
-
-resolver.define('signOffClaim', async ({ context }) => {
-  const issueKey = String(context.extension.issue.key);
-  const existing = await getPartClaim(issueKey);
-  if (!existing) {
-    return { error: 'Save a part claim before signing off.' };
+async function hasEditPermission(issueKey: string): Promise<boolean> {
+  try {
+    await requireIssuePermissions(issueKey, ['EDIT_ISSUES']);
+    return true;
+  } catch (err) {
+    if (err instanceof PermissionDeniedError) return false;
+    throw err;
   }
+}
 
-  const updated: PartClaim = {
-    ...existing,
-    approverAccountId: String(context.accountId ?? ''),
-    evaluatedAt: new Date().toISOString(),
-  };
-
-  await savePartClaim(updated);
-  const gateContext = await getGateContext();
-  const evaluation = evaluatePartGate(updated, gateContext);
-
-  return { claim: updated, evaluation };
-});
-
-resolver.define('verifyStoredReceipt', async ({ context }) => {
-  const issueKey = String(context.extension.issue.key);
-  const receipt = await getStoredReceipt(issueKey);
-  if (!receipt) {
-    return { valid: false, message: 'No receipt recorded for this issue yet.' };
+async function handled<T>(fn: () => Promise<T>): Promise<T | { error: string }> {
+  try {
+    return await fn();
+  } catch (err) {
+    if (isNeedsAuthError(err)) throw err;
+    if (!(err instanceof PermissionDeniedError)) console.error(`[PartGate panel] ${errorMessage(err)}`);
+    return { error: errorMessage(err) };
   }
-  const valid = verifyReceipt(receipt);
-  return {
-    valid,
-    sha256: receipt.sha256,
-    message: valid
-      ? 'SHA-256 digest matches canonical payload.'
-      : 'WARNING: Receipt payload does not match stored SHA-256 digest.',
-  };
-});
+}
+
+resolver.define('getGateState', async ({ context }) =>
+  handled(async () => {
+    const issueKey = issueKeyFrom(context);
+    const callerAccountId = await resolveCallerAccountId(context);
+    const [claim, gateContext, storedReceipt, settings, recallTicket, canEdit] = await Promise.all([
+      getPartClaim(issueKey),
+      getGateContext(),
+      getStoredReceipt(issueKey),
+      getSettings(),
+      getRecallTicket(issueKey),
+      hasEditPermission(issueKey),
+    ]);
+
+    const evaluation = claim
+      ? evaluatePartGate({ ...claim, evaluatedAt: new Date().toISOString() }, gateContext)
+      : null;
+
+    let canSignOff = false;
+    let signOffBlockedReason: string | null = null;
+    if (!claim) {
+      signOffBlockedReason = 'Log the part details first.';
+    } else if (claim.installerAccountId === callerAccountId) {
+      signOffBlockedReason =
+        'You logged these part details, so you are the installer of record. A different person must sign off.';
+    } else if (claim.approverAccountId === callerAccountId && isApprovalCurrent(claim)) {
+      signOffBlockedReason = 'You already signed off on these exact part details.';
+    } else {
+      const authz = await authorizeApprover(issueKey, settings);
+      canSignOff = authz.ok;
+      signOffBlockedReason = authz.ok ? null : authz.reason ?? 'You are not authorized to sign off.';
+    }
+
+    return {
+      issueKey,
+      currentUserAccountId: callerAccountId,
+      claim,
+      evaluation,
+      storedReceipt,
+      approvalCurrent: claim ? isApprovalCurrent(claim) : false,
+      recallTicket,
+      approverGroupName: settings.approverGroupName ?? null,
+      permissions: { canEdit, canSignOff, signOffBlockedReason },
+      suppliers: Object.values(gateContext.suppliers).map((s) => ({
+        supplierId: s.supplierId,
+        name: s.name,
+        status: s.status,
+      })),
+    };
+  })
+);
+
+resolver.define('getGraphAudit', async ({ context }) =>
+  handled(async () =>
+    auditUserRepairGraph({ accountId: await resolveCallerAccountId(context) })
+  )
+);
+
+/** Teamwork Graph context for this repair: candidate approvers from linked teams, and linked goals. */
+resolver.define('getRepairContext', async ({ context }) =>
+  handled(async () => {
+    const issueKey = issueKeyFrom(context);
+    const cloudId = cloudIdFromContext(context);
+    const issueId = String((context as any)?.extension?.issue?.id ?? '');
+    const projectId = String((context as any)?.extension?.project?.id ?? '');
+    if (!cloudId || !issueId || !projectId) {
+      return { approvers: [], goals: [], teamCount: 0, errors: ['Issue context is incomplete; graph lookups skipped.'] };
+    }
+
+    const [callerAccountId, claim] = await Promise.all([
+      resolveCallerAccountId(context),
+      getPartClaim(issueKey),
+    ]);
+    const [suggested, linked] = await Promise.all([
+      getSuggestedApprovers({
+        cloudId,
+        projectId,
+        excludeAccountIds: [claim?.installerAccountId ?? '', callerAccountId],
+      }),
+      getLinkedGoals({ cloudId, issueId }),
+    ]);
+
+    return {
+      approvers: suggested.approvers,
+      teamCount: suggested.teamCount,
+      goals: linked.goals,
+      errors: Array.from(new Set([...suggested.errors, ...linked.errors])),
+    };
+  })
+);
+
+/** Asks a specific person to perform the second-person inspection, via an @mention comment posted as the caller. */
+resolver.define('requestSignOff', async ({ payload, context }) =>
+  handled(async () => {
+    const issueKey = issueKeyFrom(context);
+    const approverAccountId = String(payload?.accountId ?? '').trim();
+    if (!/^[A-Za-z0-9:_-]{1,128}$/.test(approverAccountId)) {
+      return { error: 'Choose a valid person to ask.' };
+    }
+    await requireIssuePermissions(issueKey, ['ADD_COMMENTS']);
+    const claim = await getPartClaim(issueKey);
+    if (!claim) return { error: 'Log the part details before requesting a sign-off.' };
+    if (approverAccountId === claim.installerAccountId) {
+      return { error: 'That person is the installer of record and cannot sign off.' };
+    }
+
+    const result = await addComment(
+      'user',
+      issueKey,
+      doc({
+        type: 'paragraph',
+        content: [
+          { type: 'mention', attrs: { id: approverAccountId } },
+          {
+            type: 'text',
+            text: ` please inspect the replacement part (${claim.partNumber}, serial ${claim.serialNumber}, supplier ${claim.supplierId}) and sign off in the PartGate Verification panel if it is correct.`,
+          },
+        ],
+      })
+    );
+    if (!result.ok) return { error: `Could not post the request: ${result.error}` };
+    return { requested: true };
+  })
+);
+
+resolver.define('saveClaim', async ({ payload, context }) =>
+  handled(async () => {
+    const issueKey = issueKeyFrom(context);
+    const input = validateClaimInput(payload ?? {});
+    if (!input.ok) return { errors: input.errors };
+
+    await requireIssuePermissions(issueKey, ['EDIT_ISSUES']);
+    const callerAccountId = await resolveCallerAccountId(context);
+    const existing = await getPartClaim(issueKey);
+
+    const draft: PartClaim = {
+      issueKey,
+      ...input.value,
+      installerAccountId: existing?.installerAccountId || callerAccountId,
+      evaluatedAt: new Date().toISOString(),
+    };
+    // Whoever changes the part details becomes the installer of record.
+    if (!existing || claimContentChanged(existing, draft)) {
+      draft.installerAccountId = callerAccountId;
+    }
+
+    const { claim, approvalCleared } = await savePartClaim(draft);
+    const evaluation = evaluatePartGate(claim, await getGateContext());
+    return { claim, evaluation, approvalCleared };
+  })
+);
+
+resolver.define('signOffClaim', async ({ payload, context }) =>
+  handled(async () => {
+    const issueKey = issueKeyFrom(context);
+    const callerAccountId = await resolveCallerAccountId(context);
+    const [existing, settings] = await Promise.all([getPartClaim(issueKey), getSettings()]);
+
+    if (!existing) return { error: 'Save a part claim before signing off.' };
+
+    // The approver signs what they saw. Reject if the claim changed after the panel loaded.
+    const reviewed = payload?.reviewedClaim as PartClaim | undefined;
+    if (!reviewed || claimContentChanged(existing, { ...reviewed, issueKey })) {
+      return {
+        error: 'The part details changed while you were reviewing them. Reload the panel and inspect them again.',
+      };
+    }
+
+    if (existing.installerAccountId === callerAccountId) {
+      return {
+        error:
+          'SELF_APPROVAL_FORBIDDEN: you are the installer of record for these part details. A different person must sign off.',
+      };
+    }
+
+    const authz = await authorizeApprover(issueKey, settings);
+    if (!authz.ok) return { error: authz.reason ?? 'You are not authorized to sign off.' };
+
+    const approved = applyApproval(existing, callerAccountId, authz.basis);
+    const { claim } = await savePartClaim(approved, { allowApproval: true });
+    const evaluation = evaluatePartGate(
+      { ...claim, evaluatedAt: new Date().toISOString() },
+      await getGateContext()
+    );
+    return { claim, evaluation };
+  })
+);
+
+resolver.define('verifyStoredReceipt', async ({ context }) =>
+  handled(async () => {
+    const issueKey = issueKeyFrom(context);
+    const receipt = await getStoredReceipt(issueKey);
+    if (!receipt) {
+      return { valid: false, message: 'No receipt recorded for this issue yet.' };
+    }
+    const valid = verifyReceipt(receipt);
+    return {
+      valid,
+      sha256: receipt.sha256,
+      message: valid
+        ? 'SHA-256 digest matches the canonical receipt payload.'
+        : 'WARNING: the receipt payload does not match its stored SHA-256 digest.',
+    };
+  })
+);
 
 export const handler = resolver.getDefinitions();

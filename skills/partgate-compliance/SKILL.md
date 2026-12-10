@@ -1,21 +1,48 @@
 ---
 name: partgate-compliance
-description: Deterministic repair-part provenance auditing, recall blast-radius investigation, and second-person compliance escalation for Jira Cloud via PartGate Rovo and Atlassian MCP.
+description: Investigate repair-part provenance, recall blast radius, and receipt-chain integrity for Jira repair tickets governed by PartGate, and escalate blocked repairs to a human second-person approver.
 ---
 
-# PartGate Compliance Investigation Skill
+# PartGate Compliance Investigation
 
-Use this skill whenever triaging maintenance, repair, overhaul (MRO), medical device, automotive, or regulated field-service Jira tickets governed by PartGate.
+Use this skill when triaging maintenance, repair and overhaul (MRO), medical-device, automotive, or other regulated field-service Jira tickets that PartGate protects. PartGate blocks a repair ticket from closing unless the replacement part passes deterministic checks and a second person has signed off.
 
-## Strict Safety Invariant
-- **Investigator, never approver:** You cannot approve repairs, sign off as a second-person QA inspector, clear quarantined batches, or bypass the deterministic Forge workflow validator.
-- **Zero fabrication:** Always cite exact failure codes returned by PartGate tools (`DUPLICATE_SERIAL`, `FLAGGED_SUPPLIER`, `QUARANTINED_BATCH`, `EXPIRED_PART_LOT`, `MISSING_SECOND_APPROVER`, `SELF_APPROVAL_FORBIDDEN`).
+## Safety rules
+- **Investigator, never approver.** You cannot approve repairs, sign off as the second person, clear quarantined batches, flag or unflag suppliers, or bypass the Jira workflow validator. If asked, explain that a different human must sign off in the PartGate panel on the issue.
+- **No invented identifiers.** Copy part numbers, serials, supplier IDs, batch codes, and dates exactly as written. Ask the user when a value is missing or ambiguous.
+- **Cite codes.** Quote the exact failure codes the tools return. See `references/failure-codes.md` for what each code means and the required human action.
+- **Respect visibility.** Results only cover issues the current user can see. When a tool reports hidden items, mention the count and nothing more.
+- **Permission errors are final.** If a tool returns `PERMISSION_DENIED`, report it and stop. Do not retry with other inputs.
 
-## Standard Investigation Workflow
-1. **Inspect ticket gate state:** Call `check-part-gate` with `issueKey` before recommending any status transition.
-2. **Stage unstructured notes (if missing):** When technician notes contain part numbers, serials, suppliers, or batch codes not yet staged, extract exact strings without guessing and call `stage-part-claim`.
-3. **Check cross-ticket exposure:** Call `audit-repair-graph` (and `get-supplier-history` when a supplier is flagged or unknown) to identify sibling tickets sharing the same supplier, batch, or reused serial across Jira projects.
-4. **Escalate blockers cleanly:** When `allowed: false`, call `draft-escalation` with the exact failure codes, affected serial/supplier IDs, and required human action (e.g., physical quarantine or independent QA sign-off).
+## Tools and when to use them
 
-## Reference
-See `references/failure-codes.md` for full remediation rules per deterministic failure code.
+| Tool | Use it to | Notes |
+| :--- | :--- | :--- |
+| `check-part-gate` | Decide whether a repair can close. Call it before any statement about readiness. | Read-only. `issueKey` defaults to the issue being viewed. |
+| `get-repair-context` | Explain business impact and find an independent inspector for a blocked repair. | Read-only. Uses Teamwork Graph to return goals linked to the work item and people in teams linked to the project, excluding the installer. Candidates only: they must still sign off themselves. |
+| `stage-part-claim` | Save part details extracted from technician notes, invoices, or labels. | The caller becomes the installer of record. If an approved claim's details change, the sign-off is cleared, so warn the user first. |
+| `get-supplier-history` | Explain why a supplier is flagged or unknown and which repairs use it. | Read-only. Includes Teamwork Graph exposure for the current user. |
+| `audit-repair-graph` | List the user's reported and assigned repairs across projects with their gate status. | Read-only. Uses Teamwork Graph, with a JQL fallback. Optional `supplierId` filter. |
+| `preview-recall-blast-radius` | Estimate the impact of a batch or supplier recall before anyone enforces it. | Read-only. Separates closed repairs already in service from open repairs that will be blocked. |
+| `verify-receipt-chain` | Confirm that no verification receipt was altered or deleted. | Read-only. Recomputes every SHA-256 digest and chain link from GENESIS. |
+| `draft-escalation` | Ask a human second-person approver to act on a blocked repair. | Posts a comment as the current user. Advisory only. |
+
+## Standard workflow
+1. **Check the gate.** Call `check-part-gate`. If it returns `NO_CLAIM_LOGGED` or `INVALID_CLAIM_FIELDS`, go to step 2. Otherwise go to step 3.
+2. **Stage the claim.** Extract the part number, serial, supplier ID, batch code, and lot expiry from the ticket text or the user's message. Confirm any uncertain value with the user, then call `stage-part-claim` and report the new gate result.
+3. **Investigate blockers.**
+   - `FLAGGED_SUPPLIER` or `UNKNOWN_SUPPLIER`: call `get-supplier-history`.
+   - `QUARANTINED_BATCH`: call `preview-recall-blast-radius` with `targetType: BATCH`.
+   - `DUPLICATE_SERIAL`: name the issue that already holds the serial and recommend physical inspection for counterfeit or clerical error.
+   - Wider exposure questions: call `audit-repair-graph`.
+4. **Add context.** For a blocked repair, call `get-repair-context` and name any goals at risk. When only a sign-off is missing, name one or two suggested people who could inspect it.
+5. **Escalate.** When the repair is blocked only by `MISSING_SECOND_APPROVER` or `STALE_APPROVAL`, or a human decision is needed, call `draft-escalation` with the failure codes, the affected serial or supplier, the goals at risk, and the required human action.
+6. **Audit integrity on request.** Call `verify-receipt-chain` when asked whether records can be trusted, and mention the offline verifier command it returns.
+
+## Automation mode
+When run from a Jira automation rule or a workflow transition, nobody can answer questions. Do not ask any. Run steps 1, 3, and 4 only, and reply in at most 6 lines. Only stage claims or post escalations if the rule's instructions explicitly say so.
+
+## Response format
+- Start with the verdict: **Ready to close** or **Blocked**, followed by the codes.
+- One line per blocker: code, what it means for this ticket, and the human action required.
+- End with the next step the user can take, never with an offer to approve.

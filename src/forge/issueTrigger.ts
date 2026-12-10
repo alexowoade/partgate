@@ -1,12 +1,15 @@
-import api, { route } from '@forge/api';
-import { evaluatePartGate, normalizeCode } from '../core/gate';
+import { evaluatePartGate, normalizeBatchCode, normalizeCode } from '../core/gate';
 import { extractClaimFromText } from '../core/parser';
 import { sha256Hex } from '../core/receipt';
 import type { GateFailureCode, PartClaim } from '../core/types';
+import { projectKeyOf } from './authz';
+import { addComment, doc, paragraph, strong } from './jira';
 import {
   getGateContext,
   getLastAutoWarnHash,
   getPartClaim,
+  getRecallTicket,
+  getSettings,
   saveLastAutoWarnHash,
   savePartClaim,
 } from './storage';
@@ -48,13 +51,17 @@ export async function run(event: IssueEvent) {
   const issueKey = normalizeCode(event?.issue?.key ?? '');
   if (!issueKey) return;
 
+  const settings = await getSettings();
+  const monitored = (settings.monitoredProjectKeys ?? []).map(normalizeCode);
+  if (monitored.length > 0 && !monitored.includes(projectKeyOf(issueKey))) return;
+
   const summary = event?.issue?.fields?.summary ?? '';
   const description = flattenAdf(event?.issue?.fields?.description);
   const combinedText = `${summary}\n${description}`.trim();
   if (!combinedText) return;
 
   // Ignore PartGate's own recall remediation tickets
-  if (summary.startsWith('[RECALL ACTION]')) return;
+  if (summary.startsWith('[RECALL ACTION]') || (await getRecallTicket(issueKey))) return;
 
   const parsed = extractClaimFromText(combinedText);
   if (!parsed.hasActionableClaim) return;
@@ -64,29 +71,30 @@ export async function run(event: IssueEvent) {
     existing?.installerAccountId ||
     event?.issue?.fields?.assignee?.accountId ||
     event?.issue?.fields?.reporter?.accountId ||
-    'trigger-auto-staged';
+    '';
 
-  const mergedClaim: PartClaim = {
+  const mergedClaim: PartClaim = existing ?? {
     issueKey,
-    partNumber: existing?.partNumber || parsed.partNumber || 'UNSPECIFIED-PART',
-    serialNumber: existing?.serialNumber || parsed.serialNumber || '',
-    supplierId: existing?.supplierId || parsed.supplierId || '',
-    batchCode: existing?.batchCode || parsed.batchCode || 'N/A',
-    ...(existing?.lotExpiryDate || parsed.lotExpiryDate
-      ? { lotExpiryDate: existing?.lotExpiryDate || parsed.lotExpiryDate }
-      : {}),
+    partNumber: parsed.partNumber ?? '',
+    serialNumber: parsed.serialNumber ?? '',
+    supplierId: parsed.supplierId ?? '',
+    batchCode: normalizeBatchCode(parsed.batchCode),
+    ...(parsed.lotExpiryDate ? { lotExpiryDate: parsed.lotExpiryDate } : {}),
     installerAccountId,
-    approverAccountId: existing?.approverAccountId,
     evaluatedAt: new Date().toISOString(),
   };
 
-  // Auto-stage only if we have a serial or supplier and didn't overwrite a fuller manual claim
-  if (!existing && (mergedClaim.serialNumber || mergedClaim.supplierId)) {
+  // Auto-stage a draft only for a new claim with an identified installer. Missing fields stay
+  // empty so the gate reports INVALID_CLAIM_FIELDS until a technician completes them.
+  if (!existing && installerAccountId && (mergedClaim.serialNumber || mergedClaim.supplierId)) {
     await savePartClaim(mergedClaim);
   }
 
   const gateContext = await getGateContext();
-  const evaluation = evaluatePartGate(mergedClaim, gateContext);
+  const evaluation = evaluatePartGate(
+    { ...mergedClaim, evaluatedAt: new Date().toISOString() },
+    gateContext
+  );
 
   const criticalFailures = evaluation.failures.filter((f) => EARLY_WARN_CODES.has(f.code));
   if (criticalFailures.length === 0) return;
@@ -108,35 +116,16 @@ export async function run(event: IssueEvent) {
 
   const bulletLines = criticalFailures.map((f) => `[${f.code}] ${f.message}`).join(' | ');
 
-  const res = await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}/comment`, {
-    method: 'POST',
-    headers: {
-      Accept: 'application/json',
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      body: {
-        type: 'doc',
-        version: 1,
-        content: [
-          {
-            type: 'paragraph',
-            content: [
-              {
-                type: 'text',
-                text: 'PartGate Proactive Early Warning (Zero-Click Trigger): ',
-                marks: [{ type: 'strong' }],
-              },
-              {
-                type: 'text',
-                text: `Detected compliance risk before installation — ${bulletLines}. Open the PartGate Verification panel to resolve before closing.`,
-              },
-            ],
-          },
-        ],
-      },
-    }),
-  });
+  const res = await addComment(
+    'app',
+    issueKey,
+    doc(
+      paragraph(
+        strong('PartGate early warning: '),
+        `Compliance risk detected before installation: ${bulletLines}. Open the PartGate Verification panel to resolve it before closing.`
+      )
+    )
+  );
 
   if (res.ok) {
     await saveLastAutoWarnHash(issueKey, fingerprint);

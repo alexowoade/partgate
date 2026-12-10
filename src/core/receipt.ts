@@ -79,6 +79,16 @@ export function generateReceipt(payload: ReceiptPayload): VerificationReceipt {
   return { payload, sha256 };
 }
 
+/**
+ * True when two receipt payloads attest to the same installation (all fields except evaluatedAt).
+ * Used to make repeated close attempts idempotent instead of minting a new receipt each time.
+ */
+export function sameReceiptContent(a: ReceiptPayload, b: ReceiptPayload): boolean {
+  const strip = (p: ReceiptPayload) =>
+    canonicalizeReceiptPayload({ ...p, evaluatedAt: '' });
+  return strip(a) === strip(b);
+}
+
 export function verifyReceipt(receipt: VerificationReceipt): boolean {
   if (!receipt?.payload || typeof receipt.sha256 !== 'string') return false;
   const expected = generateReceipt(receipt.payload).sha256;

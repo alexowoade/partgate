@@ -20,6 +20,46 @@ export function sha256Hex(input) {
   return crypto.createHash('sha256').update(input, 'utf8').digest('hex');
 }
 
+/**
+ * Must match canonicalizeReceiptPayload in src/core/receipt.ts byte-for-byte:
+ * a fixed field whitelist, sorted keys, lotExpiryDate only when present.
+ */
+export function canonicalizeReceiptPayload(payload) {
+  const clean = {
+    version: payload.version,
+    issueKey: payload.issueKey,
+    partNumber: payload.partNumber,
+    serialNumber: payload.serialNumber,
+    supplierId: payload.supplierId,
+    batchCode: payload.batchCode,
+    installerAccountId: payload.installerAccountId,
+    approverAccountId: payload.approverAccountId,
+    evaluatedAt: payload.evaluatedAt,
+  };
+  if (payload.lotExpiryDate) clean.lotExpiryDate = payload.lotExpiryDate;
+  return canonicalStringify(clean);
+}
+
+/** Insertion-order serialization used by receipts minted before v3. */
+function legacyCanonicalizeV1(payload) {
+  return JSON.stringify({
+    version: payload.version,
+    issueKey: payload.issueKey,
+    partNumber: payload.partNumber,
+    serialNumber: payload.serialNumber,
+    supplierId: payload.supplierId,
+    batchCode: payload.batchCode,
+    installerAccountId: payload.installerAccountId,
+    approverAccountId: payload.approverAccountId,
+    evaluatedAt: payload.evaluatedAt,
+  });
+}
+
+function payloadMatches(payload, expectedSha) {
+  if (sha256Hex(canonicalizeReceiptPayload(payload)) === expectedSha) return true;
+  return !payload.lotExpiryDate && sha256Hex(legacyCanonicalizeV1(payload)) === expectedSha;
+}
+
 export function verifyAuditPack(pack) {
   const receipts = Array.isArray(pack?.receipts) ? pack.receipts : [];
   const errors = [];
@@ -34,10 +74,11 @@ export function verifyAuditPack(pack) {
       continue;
     }
 
-    const recomputedPayloadHash = sha256Hex(canonicalStringify(entry.payload));
-    if (recomputedPayloadHash !== entry.sha256) {
+    if (!payloadMatches(entry.payload, entry.sha256)) {
       errors.push(
-        `[${label}] Payload SHA-256 mismatch (expected ${entry.sha256}, computed ${recomputedPayloadHash}).`
+        `[${label}] Payload SHA-256 mismatch (stored ${entry.sha256}, recomputed ${sha256Hex(
+          canonicalizeReceiptPayload(entry.payload)
+        )}).`
       );
     }
 
@@ -87,11 +128,11 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const pack = JSON.parse(raw);
   const result = verifyAuditPack(pack);
 
-  console.log(`PartGate Offline Auditor — Checked ${result.receiptsChecked} receipt(s)`);
-  console.log(`Chain Head: ${result.headChainHash}`);
+  console.log(`PartGate offline auditor: checked ${result.receiptsChecked} receipt(s)`);
+  console.log(`Chain head: ${result.headChainHash}`);
 
   if (result.valid) {
-    console.log('STATUS: VALID — All SHA-256 payloads and chain links verified.');
+    console.log('STATUS: VALID. Every SHA-256 payload digest and chain link verified.');
     process.exit(0);
   } else {
     console.error('STATUS: TAMPER DETECTED');

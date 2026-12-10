@@ -1,16 +1,30 @@
 # PartGate Privacy Policy
 
-**Last Updated:** December 2026
+**Last updated:** December 2026
 
-PartGate is a 100% native Atlassian Forge application eligible for the **Runs on Atlassian** program.
+PartGate is an Atlassian Forge app that runs entirely on Atlassian infrastructure (Runs on Atlassian).
 
-## Data Storage and Egress
-- **Zero External Egress:** PartGate makes no outbound calls to third-party servers, external APIs, or external LLM providers.
-- **Native Forge Storage:** Part claims, supplier registry entries, serial ledgers, and SHA-256 verification receipts are stored exclusively inside your Atlassian Forge Key-Value Store (`storage:app`).
-- **Teamwork Graph & Jira Scopes:** PartGate reads Jira work items, user identifiers, and Teamwork Graph relationships strictly to evaluate deterministic repair-closure rules and display cross-ticket compliance exposure inside Jira, Rovo, and Atlassian MCP.
+## Data egress
+- PartGate makes no outbound calls to third-party servers, external APIs, or external AI providers.
+- AI features use Atlassian Rovo inside your Atlassian site.
 
-## Data Retention and Deletion
-Uninstalling PartGate removes app access to your Jira site. Stored app data is governed by Atlassian Forge's standard data retention and deletion policies.
+## What PartGate stores
+All data is stored in your site's Forge app storage (`storage:app`):
+
+- **Part claims:** part number, serial number, supplier ID, batch code, lot expiry date, and the Jira issue key.
+- **People:** the Atlassian account IDs of the installer and the second-person approver, the sign-off time, and how the approver was authorized (for example, group membership).
+- **Reference data:** the supplier directory, batch quarantine records, and app settings entered by Jira admins.
+- **Verification records:** the serial ledger and the SHA-256 receipt chain, which contain the claim fields and account IDs listed above.
+
+PartGate does not store names, email addresses, or ticket descriptions. Display names shown in the UI are fetched from Jira at view time.
+
+## How PartGate uses Jira data
+- PartGate reads Jira issues, user permissions, group membership, and Teamwork Graph data (work items, Atlassian teams and their members, and goals linked to work items) to evaluate repair-closure rules and to show cross-ticket context inside Jira, Rovo, and MCP clients. Teamwork Graph results are shown at view time and are not stored.
+- Permission checks run as the signed-in user, so people only see repairs in projects they can already browse.
+- Comments created on a user's behalf (escalations and recall notices) and recall tickets are posted as that user. Witness certificates and early warnings are posted as the PartGate app.
+
+## Retention and deletion
+Uninstalling PartGate removes its access to your Jira site. Stored app data is retained and deleted under Atlassian Forge's standard data retention policy. Comments and tickets that PartGate created in Jira remain part of your Jira data.
 
 ## Contact
-For privacy or support inquiries, open an issue in the PartGate GitHub repository or email alexowoade@gmail.com.
+For privacy or support questions, open an issue in the PartGate repository or email alexowoade@gmail.com.

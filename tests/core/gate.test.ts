@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { applyApproval } from '../../src/core/approval';
 import { evaluatePartGate, type GateContext } from '../../src/core/gate';
 import { verifyReceipt } from '../../src/core/receipt';
 import type { PartClaim } from '../../src/core/types';
@@ -39,9 +40,13 @@ const validClaim: PartClaim = {
   evaluatedAt: '2026-12-08T17:00:00.000Z',
 };
 
+/** Binds the approval to the claim's content, as the sign-off resolver does. */
+const signed = (claim: PartClaim): PartClaim =>
+  applyApproval(claim, claim.approverAccountId ?? '', 'TEST', '2026-12-08T16:00:00.000Z');
+
 describe('PartGate deterministic core', () => {
   it('allows a valid claim and produces a verifiable SHA-256 receipt', () => {
-    const result = evaluatePartGate(validClaim, baseContext);
+    const result = evaluatePartGate(signed(validClaim), baseContext);
 
     expect(result.allowed).toBe(true);
     expect(result.failures).toHaveLength(0);
@@ -51,7 +56,7 @@ describe('PartGate deterministic core', () => {
   });
 
   it('detects tampering on a receipt payload', () => {
-    const result = evaluatePartGate(validClaim, baseContext);
+    const result = evaluatePartGate(signed(validClaim), baseContext);
     const tampered = {
       ...result.receipt!,
       payload: { ...result.receipt!.payload, serialNumber: 'SN-FAKE-999' },
@@ -73,7 +78,7 @@ describe('PartGate deterministic core', () => {
 
   it('is idempotent when re-checking a serial already recorded on the same issue', () => {
     const result = evaluatePartGate(
-      { ...validClaim, issueKey: 'REP-14', serialNumber: 'SN-USED-001' },
+      signed({ ...validClaim, issueKey: 'REP-14', serialNumber: 'SN-USED-001' }),
       baseContext
     );
 

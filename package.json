@@ -1,17 +1,28 @@
 {
   "name": "partgate",
-  "version": "1.0.0",
-  "main": "index.js",
+  "version": "4.0.0",
+  "private": true,
   "directories": {
     "test": "tests"
   },
   "scripts": {
-    "test": "vitest run"
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p .",
+    "lint": "forge lint",
+    "verify-pack": "node scripts/verify-pack.mjs",
+    "check": "npm run typecheck && npm test && npm run lint"
   },
-  "keywords": [],
+  "keywords": [
+    "atlassian-forge",
+    "jira",
+    "rovo",
+    "mcp",
+    "compliance",
+    "mro"
+  ],
   "author": "",
   "license": "ISC",
-  "description": "",
+  "description": "Jira workflow gate that blocks repair tickets from closing until the replacement part is verified and a second person signs off.",
   "devDependencies": {
     "@types/node": "^26.6.11",
     "typescript": "^7.0.2",

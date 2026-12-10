@@ -1,12 +1,14 @@
-import api, { route } from '@forge/api';
 import { normalizeCode } from '../core/gate';
 import type { ChainedReceipt } from '../core/types';
+import { addComment, code, doc, paragraph, strong } from './jira';
 import { getWitnessCommentHash, saveWitnessCommentHash } from './storage';
 
 /**
- * Anchors a newly minted chained receipt into Jira's native issue comment history.
- * This creates an independent external witness outside Forge KVS: even if app storage
- * were rewritten, the anchored chainHash on closed Jira tickets exposes any fork.
+ * Anchors a newly minted chained receipt into the Jira issue's comment history.
+ * This is an independent witness outside Forge storage: if app storage were ever rewritten,
+ * the chain hash recorded on closed tickets would expose the fork.
+ *
+ * Posted as the app on purpose: the certificate is the app's attestation, not a user statement.
  */
 export async function stampVerificationCertificate(
   issueKey: string,
@@ -20,67 +22,29 @@ export async function stampVerificationCertificate(
     }
 
     const p = receipt.payload;
-    const res = await api
-      .asApp()
-      .requestJira(route`/rest/api/3/issue/${normalizedKey}/comment`, {
-        method: 'POST',
-        headers: {
-          Accept: 'application/json',
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          body: {
-            type: 'doc',
-            version: 1,
-            content: [
-              {
-                type: 'paragraph',
-                content: [
-                  {
-                    type: 'text',
-                    text: `PartGate Cryptographic Witness Certificate — Receipt #${receipt.sequenceNumber}`,
-                    marks: [{ type: 'strong' }],
-                  },
-                ],
-              },
-              {
-                type: 'paragraph',
-                content: [
-                  {
-                    type: 'text',
-                    text: `Part: ${p.partNumber} | Serial: ${p.serialNumber} | Supplier: ${p.supplierId} | Batch: ${p.batchCode}${
-                      p.lotExpiryDate ? ` | Lot Expiry: ${p.lotExpiryDate}` : ''
-                    } | Verified At: ${p.evaluatedAt}`,
-                  },
-                ],
-              },
-              {
-                type: 'paragraph',
-                content: [
-                  {
-                    type: 'text',
-                    text: `Payload SHA-256: ${receipt.sha256} | Prev Link: ${receipt.previousReceiptHash} | Chain Hash: ${receipt.chainHash}`,
-                    marks: [{ type: 'code' }],
-                  },
-                ],
-              },
-              {
-                type: 'paragraph',
-                content: [
-                  {
-                    type: 'text',
-                    text: 'Independent Offline Verification: Export Audit Evidence Pack from PartGate Fleet Command and run: node scripts/verify-pack.mjs audit-pack.json',
-                  },
-                ],
-              },
-            ],
-          },
-        }),
-      });
+    const result = await addComment(
+      'app',
+      normalizedKey,
+      doc(
+        paragraph(strong(`PartGate Witness Certificate: Receipt #${receipt.sequenceNumber}`)),
+        paragraph(
+          `Part ${p.partNumber} | Serial ${p.serialNumber} | Supplier ${p.supplierId} | Batch ${p.batchCode}${
+            p.lotExpiryDate ? ` | Lot expiry ${p.lotExpiryDate}` : ''
+          } | Verified ${p.evaluatedAt}`
+        ),
+        paragraph(
+          code(
+            `payloadSha256=${receipt.sha256} prev=${receipt.previousReceiptHash} chainHash=${receipt.chainHash}`
+          )
+        ),
+        paragraph(
+          'Verify offline: export the Audit Evidence Pack from PartGate Fleet Command, then run node scripts/verify-pack.mjs audit-pack.json'
+        )
+      )
+    );
 
-    if (!res.ok) {
-      const detail = await res.text();
-      return { posted: false, error: `HTTP ${res.status}: ${detail.slice(0, 120)}` };
+    if (!result.ok) {
+      return { posted: false, error: result.error };
     }
 
     await saveWitnessCommentHash(normalizedKey, receipt.chainHash);

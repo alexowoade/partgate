@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { applyApproval } from '../../src/core/approval';
 import { evaluatePartGate, type GateContext } from '../../src/core/gate';
 import type { PartClaim } from '../../src/core/types';
 
@@ -56,6 +57,9 @@ const validClaim: PartClaim = {
   evaluatedAt: '2026-12-09T12:00:00.000Z',
 };
 
+const signed = (claim: PartClaim): PartClaim =>
+  applyApproval(claim, claim.approverAccountId ?? '', 'TEST', '2026-12-09T11:00:00.000Z');
+
 describe('PartGate v3 deterministic rules (batch quarantine & lot expiry)', () => {
   it('blocks a part belonging to a quarantined batch', () => {
     const res = evaluatePartGate({ ...validClaim, batchCode: 'batch-2026-q4' }, baseContext);
@@ -64,7 +68,7 @@ describe('PartGate v3 deterministic rules (batch quarantine & lot expiry)', () =
   });
 
   it('allows a part belonging to a cleared batch', () => {
-    const res = evaluatePartGate({ ...validClaim, batchCode: 'BATCH-CLEARED-01' }, baseContext);
+    const res = evaluatePartGate(signed({ ...validClaim, batchCode: 'BATCH-CLEARED-01' }), baseContext);
     expect(res.allowed).toBe(true);
     expect(res.receipt?.payload.batchCode).toBe('BATCH-CLEARED-01');
   });
@@ -76,7 +80,7 @@ describe('PartGate v3 deterministic rules (batch quarantine & lot expiry)', () =
   });
 
   it('allows a part lot expiring on the exact evaluation date', () => {
-    const res = evaluatePartGate({ ...validClaim, lotExpiryDate: '2026-12-09' }, baseContext);
+    const res = evaluatePartGate(signed({ ...validClaim, lotExpiryDate: '2026-12-09' }), baseContext);
     expect(res.allowed).toBe(true);
     expect(res.receipt?.payload.lotExpiryDate).toBe('2026-12-09');
   });

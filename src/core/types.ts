@@ -36,10 +36,33 @@ export interface PartClaim {
   lotExpiryDate?: string; // ISO YYYY-MM-DD
   installerAccountId: string;
   approverAccountId?: string;
+  /** ISO timestamp of the second-person sign-off. */
+  approvedAt?: string;
+  /** SHA-256 of the exact claim content the approver signed. Any later edit invalidates the approval. */
+  approvedClaimDigest?: string;
+  /** How the approver was authorized, e.g. GROUP:qa-inspectors or PERMISSION:TRANSITION_ISSUES. */
+  approvalBasis?: string;
   evaluatedAt: string;
 }
 
+export interface AppSettings {
+  /** When set, only members of this Jira group may sign off as second-person approver. */
+  approverGroupName?: string;
+  /** When non-empty, the zero-click trigger only auto-stages and warns in these projects. */
+  monitoredProjectKeys?: string[];
+}
+
+export interface RecallTicketRecord {
+  issueKey: string;
+  sourceIssueKey: string;
+  targetType: 'SUPPLIER' | 'BATCH';
+  targetValue: string;
+  createdAt: string;
+  createdByAccountId: string;
+}
+
 export type GateFailureCode =
+  | 'NO_CLAIM_LOGGED'
   | 'INVALID_CLAIM_FIELDS'
   | 'DUPLICATE_SERIAL'
   | 'UNKNOWN_SUPPLIER'
@@ -47,7 +70,8 @@ export type GateFailureCode =
   | 'QUARANTINED_BATCH'
   | 'EXPIRED_PART_LOT'
   | 'MISSING_SECOND_APPROVER'
-  | 'SELF_APPROVAL_FORBIDDEN';
+  | 'SELF_APPROVAL_FORBIDDEN'
+  | 'STALE_APPROVAL';
 
 export interface GateFailure {
   code: GateFailureCode;

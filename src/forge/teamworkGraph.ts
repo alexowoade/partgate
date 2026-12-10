@@ -38,13 +38,19 @@ export interface RepairGraphAudit {
   graphErrors: string[];
 }
 
-interface TwgEdge {
+export interface TwgEdge {
   node?: {
+    __typename?: string;
     id?: string;
     key?: string;
     summary?: string;
+    description?: string;
     webUrl?: string;
     status?: { name?: string };
+    name?: string;
+    displayName?: string;
+    url?: string;
+    archived?: boolean;
   };
 }
 
@@ -140,21 +146,22 @@ async function resolveCurrentAccountId(providedAccountId?: string): Promise<stri
   return me.accountId;
 }
 
-async function runPaginatedCuratedQuery(
+export async function runPaginatedCuratedQuery(
   query: string,
   operationName: string,
   fieldName: string,
-  userAri: string
+  baseVariables: Record<string, unknown>,
+  maxPages: number = MAX_PAGES
 ): Promise<{ edges: TwgEdge[]; errors: string[] }> {
   const allEdges: TwgEdge[] = [];
   const allErrors: string[] = [];
   let after: string | null = null;
 
-  for (let page = 0; page < MAX_PAGES; page++) {
+  for (let page = 0; page < maxPages; page++) {
     try {
       const variables: Record<string, unknown> = after
-        ? { userId: userAri, after }
-        : { userId: userAri };
+        ? { ...baseVariables, after }
+        : { ...baseVariables };
 
       const response = await api
         .asUser()
@@ -238,8 +245,8 @@ export async function auditUserRepairGraph(options?: {
   const userAri = `ari:cloud:identity::user/${accountId}`;
 
   const [reportedRes, assignedRes, gateContext] = await Promise.all([
-    runPaginatedCuratedQuery(REPORTED_QUERY, REPORTED_OP, 'atlassianUserReportedJiraWorkItems', userAri),
-    runPaginatedCuratedQuery(ASSIGNED_QUERY, ASSIGNED_OP, 'atlassianUserAssignedJiraWorkItems', userAri),
+    runPaginatedCuratedQuery(REPORTED_QUERY, REPORTED_OP, 'atlassianUserReportedJiraWorkItems', { userId: userAri }),
+    runPaginatedCuratedQuery(ASSIGNED_QUERY, ASSIGNED_OP, 'atlassianUserAssignedJiraWorkItems', { userId: userAri }),
     getGateContext(),
   ]);
 
@@ -291,24 +298,25 @@ export async function auditUserRepairGraph(options?: {
   const flaggedSupplierIssues: string[] = [];
   const duplicateSerialIssues: string[] = [];
   const now = new Date().toISOString();
+  const items = Array.from(itemMap.values());
+  const lookups = await Promise.all(
+    items.map((item) => Promise.all([getPartClaim(item.key), getStoredReceipt(item.key)]))
+  );
 
-  for (const item of itemMap.values()) {
-    const [claim, storedReceipt] = await Promise.all([
-      getPartClaim(item.key),
-      getStoredReceipt(item.key),
-    ]);
-    if (!claim) continue;
+  items.forEach((item, idx) => {
+    const [claim, storedReceipt] = lookups[idx];
+    if (!claim) return;
 
     const normalizedSupplier = normalizeCode(claim.supplierId);
     if (filterSupplier && normalizedSupplier !== filterSupplier) {
-      continue;
+      return;
     }
 
     const evaluation = evaluatePartGate({ ...claim, evaluatedAt: now }, gateContext);
     const supplier = gateContext.suppliers[normalizedSupplier];
     const failureCodes = evaluation.failures.map((f) => f.code);
 
-    if (failureCodes.includes('FLAGGED_SUPPLIER') || String(supplier?.status ?? '') === 'SUSPENDED') {
+    if (failureCodes.includes('FLAGGED_SUPPLIER')) {
       flaggedSupplierIssues.push(item.key);
     }
     if (failureCodes.includes('DUPLICATE_SERIAL')) {
@@ -329,7 +337,7 @@ export async function auditUserRepairGraph(options?: {
       failureCodes,
       receiptHash: storedReceipt?.sha256 ?? null,
     });
-  }
+  });
 
   return {
     source,

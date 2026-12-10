@@ -1,0 +1,179 @@
+# PartGate
+
+**A Jira repair ticket cannot close until the replacement part is proven genuine and a second person has signed off.**
+
+PartGate is an Atlassian Forge app for maintenance, repair, and overhaul (MRO) teams in aviation, medical devices, and industrial field service. It adds a Jira workflow validator that blocks a repair ticket from closing when the part:
+
+- reuses a serial number already installed on another repair (a classic counterfeit signal),
+- comes from an unknown, flagged, or suspended supplier,
+- belongs to a batch under recall quarantine,
+- is from an expired lot, or
+- has not been signed off by a second person, or the details changed after the sign-off.
+
+Every repair that passes gets a SHA-256 receipt appended to a hash chain. The receipt is also posted on the ticket as a witness comment, so any later rewrite of app storage is detectable. Auditors can verify an exported evidence pack offline with one command.
+
+The AI side (a Rovo agent, 8 MCP tools, and a Rovo skill) can investigate, extract part details from messy notes, find who could inspect a repair and which goals it puts at risk, and draft escalations. It **cannot** approve anything. The decision stays in deterministic code and with a human.
+
+## Why it matters
+
+Unapproved and counterfeit parts are a known safety problem in aviation and medical maintenance. The usual control is a paper or spreadsheet sign-off that nobody checks against the rest of the fleet. PartGate moves the control to the point where it matters: the moment someone tries to close the ticket.
+
+## What's in the app
+
+| Surface | Forge module | What it does |
+| :--- | :--- | :--- |
+| Repair Close Validator | `jira:workflowValidator` | Blocks the transition and lists the exact failure codes. Fails closed on any error. |
+| PartGate Verification panel | `jira:issuePanel` | Log part details, see blockers, see who installed and who approved, sign off, re-verify the receipt, and view a Teamwork Graph audit of your other repairs. |
+| Fleet Command | `jira:projectPage` | Recall blast radius by batch or supplier, enforce a quarantine, create linked `[RECALL ACTION]` tickets, warn open tickets, run a tamper drill, export the audit pack. |
+| Admin | `jira:adminPage` | Supplier directory, approver-group policy, trigger scope, guided demo. |
+| Early-warning trigger | `trigger` | Reads new and updated tickets, drafts a claim from the technician notes, and comments when it spots a risk before installation. |
+| PartGate Investigator | `rovo:agent` | Chat agent for investigation and escalation. Opens from a button on the issue panel and Fleet Command, and can run inside Jira automation rules. |
+| PartGate MCP Server | `rovo:mcp` | The same 8 tools for any MCP client and for customer-built Rovo agents. |
+| PartGate Compliance skill | `rovo:skill` | A SKILL.md procedure that tells any agent how to use the tools safely. The Investigator agent loads it too. |
+
+## Teamwork Graph: connected context
+
+PartGate uses Teamwork Graph to answer questions a parts check alone can't. All lookups use documented curated queries and run as the user, so results are permission-filtered.
+
+| Question | Where | Curated query |
+| :--- | :--- | :--- |
+| Who could act as the independent second person? | Issue panel, `get-repair-context` tool | `atlassianTeamsBySpace` then `atlassianTeamMembers` (installer excluded). **Ask to inspect** @mentions them in a comment posted as you. |
+| Which company goals does this blocked repair, or this recall, put at risk? | Issue panel, Fleet Command blast radius, `get-repair-context` | `jiraWorkItemGoals` |
+| Which repairs in this project mention parts but have no PartGate claim, and so would skip the gate? | Fleet Command, **Scan project coverage** | `jiraSpaceWorkItems`, then the deterministic note parser |
+| Which of my repairs across projects are blocked? | Issue panel, `audit-repair-graph` tool | `atlassianUserReportedJiraWorkItems`, `atlassianUserAssignedJiraWorkItems` |
+
+To see suggestions and goals in the demo, link an Atlassian team to the project and link a goal to a demo ticket. Teamwork Graph returns empty results, not errors, when nothing is linked or a scope wasn't granted.
+
+## Install and set up (about 5 minutes)
+
+1. **Install** PartGate with the installation link from the Devpost submission and approve the requested scopes. Open any PartGate page once and click **Allow access** when prompted, so it can act on your behalf.
+2. **Create a project** to try it in, for example a company-managed Software or Work Management project with key `REP`. Any template works; PartGate picks a standard issue type automatically.
+3. **Load the guided demo.** Go to **Jira settings > Apps > PartGate Admin & Demo**, enter your project key, and click **Load demo scenario**. This creates 5 real tickets and lists them with what to expect. You can also do this from the project's **PartGate Fleet Command** page.
+4. **Add the validator to the workflow.** Without this step nothing is blocked.
+   - Open the project, then **Project settings > Workflows** (company-managed) or **Jira settings > Work items > Workflows**.
+   - Edit the project's workflow and select the transition into **Done**.
+   - Add a **Validator** and choose **PartGate Repair Close Validator**.
+   - Save, then **Publish** the workflow.
+
+Optional settings on the admin page:
+
+- **Approver group:** only members of this Jira group may sign off. Leave it empty to allow anyone with the Transition Issues permission.
+- **Watched projects:** limit the early-warning trigger to specific projects.
+
+## Run the agent from automation or a workflow (optional)
+
+Rovo agents can run inside Jira automation rules. The agent's prompt has an automation mode: it asks no questions and replies in a few lines.
+
+1. Go to **Project settings > Automation > Create rule**.
+2. Trigger: **Work item transitioned** to *In Review* (or any status before Done).
+3. Action: **Use Rovo agent**, choose **PartGate Investigator**, and use this prompt:
+   > Check whether {{issue.key}} is ready to close. If it is blocked, include the goals at risk and who could sign off.
+4. Action: **Add comment** with `{{agentResponse}}`.
+
+Jira workflows can also trigger an agent on a transition. The validator remains the control either way: the agent only reports.
+
+I could not test either path, because neither runs outside a real Rovo site. If PartGate's tools fail in automation because no user context is available, the agent's reply will say `PERMISSION_DENIED`. Test this before you show it in the video.
+
+## Five-minute demo walkthrough
+
+The demo uses two synthetic accounts, `demo-technician-01` (installer) and `demo-qa-lead-02` (QA lead), so that a single person can play the second approver.
+
+| # | Ticket | What you see | Try this |
+| :--- | :--- | :--- | :--- |
+| 1 | Verified repair | READY TO CLOSE. Receipt #1 and a witness certificate comment are already there. | Click **Re-verify receipt hash**. |
+| 2 | Reused serial | `DUPLICATE_SERIAL`, `MISSING_SECOND_APPROVER` | Move it to Done. The validator refuses. |
+| 3 | Grey-market supplier | `FLAGGED_SUPPLIER`, `EXPIRED_PART_LOT`, `MISSING_SECOND_APPROVER` | Click **Ask PartGate Investigator**, or ask Rovo: *"Is this repair ticket ready to close?"* |
+| 4 | Awaiting your sign-off | `MISSING_SECOND_APPROVER` | Look at **Who could sign off** and click **Ask to inspect**. Then click **Sign off as second person** and move it to Done. Receipt #2 is minted and a witness comment appears. Then change any field: the approval is cleared. |
+| 5 | Four-eyes trap | `MISSING_SECOND_APPROVER` | Click **Sign off**. PartGate refuses because you are the installer of record. |
+
+Then open **Fleet Command**:
+
+1. Click **Quarantine and block fleet** for `BATCH-2026-Q4`. Ticket 1 becomes a critical field recall, and open repairs on that batch are blocked with `QUARANTINED_BATCH`. **Goals at risk** lists any goals linked to the impacted repairs.
+2. Click **Create linked recall tickets**. The new `[RECALL ACTION]` tickets can close without a part claim.
+3. Click **Scan project coverage** to find tickets that mention a part but were never logged in PartGate.
+4. Click **Run tamper-detection drill**. It changes one receipt in memory and shows the chain breaking at that exact sequence.
+5. Click **Export audit evidence pack**, copy the JSON into `audit-pack.json`, and run:
+
+   ```bash
+   node scripts/verify-pack.mjs audit-pack.json
+   ```
+
+## Security model
+
+PartGate's claim is that AI cannot approve a repair. These are the controls that make it true:
+
+| Threat | Control | Where |
+| :--- | :--- | :--- |
+| AI or a user edits part details after a human approved them | The approval stores a SHA-256 digest of the exact claim and approver. Any change makes the gate fail with `STALE_APPROVAL`, and every save path drops the approval when content changes. | `src/core/approval.ts`, `src/forge/storage.ts` |
+| AI injects an approver | Only the panel's sign-off resolver may write approval fields. All other writers have them stripped. | `savePartClaim(..., { allowApproval })` |
+| Installer approves their own work | Whoever last changed the details becomes the installer of record. Self-approval is refused in the UI and blocked by the gate. Placeholder installers fail `INVALID_CLAIM_FIELDS`. | `panelResolver.ts`, `gate.ts` |
+| Approver signs something different from what they saw | The sign-off request carries the claim the approver reviewed and is refused if storage has changed since. | `signOffClaim` |
+| Unauthorized approver | Requires approver-group membership or Transition Issues on the issue, checked as the user. | `authz.ts` |
+| Rovo or MCP reads or writes issues the user cannot access | Every issue-scoped tool checks `mypermissions` as the user first. Fleet-wide results are filtered to browsable projects and report a hidden count. | `actions.ts` |
+| Comments posted under the app's authority | Escalations, recall notices, and recall tickets are created as the user. Only the app's own attestations (witness certificate and early warning) are posted as the app. | `actions.ts`, `fleetResolver.ts` |
+| Two closes race on the same physical part | The serial lock is a single storage key written with `FAIL_IF_EXISTS`. Exactly one close wins and the other is blocked. | `lockSerialInLedger` |
+| Concurrent writers corrupt the chain | Each chain slot is claimed with `FAIL_IF_EXISTS`, with jittered retry. No shared index arrays exist. | `appendChainedReceipt` |
+| Storage outage lets a close through | The validator catches every error and blocks the transition. | `validator.ts` |
+| Malformed or hostile LLM input | Identifiers are validated against a strict pattern at every trust boundary. Text inputs are length-limited. | `src/core/validation.ts` |
+| Storage history is rewritten | The hash chain catches edits and deletions. Witness comments on Jira tickets catch a complete rewrite. The offline verifier needs nothing but Node.js. | `receipt.ts`, `witness.ts`, `scripts/verify-pack.mjs` |
+
+PartGate makes no external network calls and stores everything in Forge storage. See [PRIVACY.md](PRIVACY.md).
+
+## Architecture
+
+```mermaid
+flowchart LR
+  subgraph Jira
+    T[Close transition] --> V[Workflow validator]
+    P[Issue panel]
+    F[Fleet Command]
+    A[Admin page]
+    E[Issue events] --> TR[Early-warning trigger]
+  end
+  subgraph Rovo
+    AG[PartGate Investigator agent]
+    MCP[MCP tools]
+    SK[Compliance skill]
+  end
+  subgraph Core["src/core (pure, no Forge imports)"]
+    G[gate.ts rules]
+    AP[approval.ts digest binding]
+    R[receipt.ts hash chain]
+    RC[recall.ts blast radius]
+    PA[parser.ts note extraction]
+  end
+  V --> G
+  P --> G
+  F --> RC
+  TR --> PA
+  AG --> MCP
+  SK --> MCP
+  MCP -->|asUser permission check| G
+  G --> AP
+  V --> R
+  R --> KVS[(Forge storage: one key per record)]
+  V --> W[Witness comment on ticket]
+  P -->|asUser| TWG[Teamwork Graph]
+```
+
+The rules engine in `src/core` is pure TypeScript with no Forge imports, so every rule is unit-tested and gives the same answer in the validator, the panel, Fleet Command, and the AI tools.
+
+## Development
+
+```bash
+npm install
+npm test            # 90 unit and integration tests (core rules, storage races, authorization, Teamwork Graph, demo)
+npm run typecheck
+npm run lint        # forge lint
+forge deploy && forge install
+```
+
+Requirements: Node.js 22+ and the Forge CLI.
+
+## Known limitations
+
+- A Jira validator runs before the transition commits. If another validator on the same transition rejects the close afterwards, the serial lock and receipt stay in place. A retry is idempotent, so the same repair can still close, but the serial stays bound to that ticket.
+- The tamper-evidence proof assumes the witness comments on Jira tickets are kept. Jira admins can delete comments.
+- Approver authorization is checked when the person signs off. Removing someone from the approver group later does not revoke approvals they already gave.
+- Suggested approvers come from Atlassian teams linked to the project. PartGate cannot check whether a suggested person is in the approver group; the sign-off check enforces that.
+- PartGate is Jira-only by design. Writing recall bulletins to Confluence would need Confluence app compatibility, and Atlassian only allows multi-app apps on Marketplace as paid listings.
