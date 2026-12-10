@@ -78,6 +78,16 @@ Deterministic code should make the decision, and AI should handle the messy inpu
 ## Built with
 Atlassian Forge, Jira Cloud, Rovo Agents, Rovo MCP, Rovo Skills, Teamwork Graph, Forge UI Kit, Forge KVS, TypeScript, Vitest.
 
+## Judge quick-start (about 5 minutes)
+1. Install PartGate from the installation link and approve the scopes. Open any PartGate page once and click **Allow access**.
+2. Create a company-managed project (for example key `REP`).
+3. **Jira settings > Apps > PartGate Admin & Demo**: enter the project key and click **Load demo scenario**. This creates 5 real repair tickets.
+4. **Attach the validator to the Done transition**, or nothing is blocked:
+   - **Project settings > Workflows** (or **Jira settings > Work items > Workflows**), then edit the project's workflow.
+   - Select the transition into **Done**, open **Rules** (or **Validators** in the older editor), and click **Add validator** (or **Add rule**).
+   - Choose **PartGate Repair Close Validator**, save, and **Publish** the workflow.
+5. Move the demo's reused-serial ticket to **Done**. Jira refuses with `DUPLICATE_SERIAL`. The full walkthrough is in the README.
+
 ---
 
 ## Demo video script (target 3:00)
@@ -106,6 +116,6 @@ Atlassian Forge, Jira Cloud, Rovo Agents, Rovo MCP, Rovo Skills, Teamwork Graph,
 - [ ] Connect the PartGate connector in Atlassian Administration, opt the demo project in, click **Sync now**, then search Rovo for a demo serial. Allow 10 to 15 minutes for indexing (about 13 minutes on the demo site).
 - [ ] Submit the Marketplace listing today (see `MARKETPLACE.md`); review takes longer than the time left.
 - [ ] Record and upload the video (public YouTube or Vimeo).
-- [ ] Paste the installation link and the README setup steps into Devpost.
+- [ ] Paste the installation link and the README setup steps into Devpost, including the step that attaches **PartGate Repair Close Validator** to the Done transition.
 - [ ] Make the repository accessible to judges if required.
 - [ ] Submit before **December 22, 2026, 12:00 PM PT**.

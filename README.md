@@ -87,11 +87,12 @@ Publishing never blocks a close or any other PartGate action. If Teamwork Graph 
 1. **Install** PartGate with the installation link from the Devpost submission and approve the requested scopes. Open any PartGate page once and click **Allow access** when prompted, so it can act on your behalf.
 2. **Create a project** to try it in, for example a company-managed Software or Work Management project with key `REP`. Any template works; PartGate picks a standard issue type automatically.
 3. **Load the guided demo.** Go to **Jira settings > Apps > PartGate Admin & Demo**, enter your project key, and click **Load demo scenario**. This creates 5 real tickets and lists them with what to expect. You can also do this from the project's **PartGate Fleet Command** page.
-4. **Add the validator to the workflow.** Without this step nothing is blocked.
-   - Open the project, then **Project settings > Workflows** (company-managed) or **Jira settings > Work items > Workflows**.
-   - Edit the project's workflow and select the transition into **Done**.
-   - Add a **Validator** and choose **PartGate Repair Close Validator**.
+4. **Attach the validator to the Done transition.** Without this step nothing is blocked: tickets close freely on a fresh site.
+   - Open the project, then **Project settings > Workflows** (company-managed) or **Jira settings > Work items > Workflows**, and edit the project's workflow.
+   - Select the transition into **Done**, open **Rules** (called **Validators** in the older editor), and choose **Add validator** (or **Add rule**).
+   - Choose **PartGate Repair Close Validator**.
    - Save, then **Publish** the workflow.
+   - Check: moving the demo's reused-serial ticket to **Done** must now fail with `DUPLICATE_SERIAL`.
 
 Optional settings on the admin page:
 
