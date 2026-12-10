@@ -11,7 +11,7 @@ Draft text for the Devpost form, plus a demo video script. Edit freely, but keep
 A Jira repair ticket can't close until the replacement part is proven genuine and a second person signs off. AI investigates; it can never approve.
 
 ## Inspiration
-In aviation, medical-device, and industrial maintenance, one counterfeit or recalled part can ground a fleet or hurt a patient. Teams already track repairs in Jira, but the parts check usually happens in a spreadsheet or on paper, and nobody cross-checks it against the rest of the fleet. We wanted the check to happen at the one moment that matters: when someone tries to close the ticket.
+In aircraft maintenance, one counterfeit or recalled part can ground a fleet. Teams already track repairs in Jira, but the parts check usually happens in a spreadsheet or on paper, and nobody cross-checks it against the rest of the fleet. We wanted the check to happen at the one moment that matters: when someone tries to close the ticket. The same risk exists wherever regulated parts are replaced, such as medical-device service and industrial maintenance, and PartGate's rules apply there unchanged.
 
 We also wanted to show how to add AI to a safety process without handing it the decision.
 

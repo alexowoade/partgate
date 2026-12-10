@@ -2,13 +2,15 @@
 
 **A Jira repair ticket cannot close until the replacement part is proven genuine and a second person has signed off.**
 
-PartGate is an Atlassian Forge app for maintenance, repair, and overhaul (MRO) teams in aviation, medical devices, and industrial field service. It adds a Jira workflow validator that blocks a repair ticket from closing when the part:
+PartGate is an Atlassian Forge app for aircraft maintenance, repair, and overhaul (MRO) teams. It adds a Jira workflow validator that blocks a repair ticket from closing when the part:
 
 - reuses a serial number already installed on another repair (a classic counterfeit signal),
 - comes from an unknown, flagged, or suspended supplier,
 - belongs to a batch under recall quarantine,
 - is from an expired lot, or
 - has not been signed off by a second person, or the details changed after the sign-off.
+
+The rules aren't aviation-specific, so the same gate works for any regulated repair where parts must be traceable, such as medical-device service and industrial field maintenance.
 
 Every repair that passes gets a SHA-256 receipt appended to a hash chain. The receipt is also posted on the ticket as a witness comment, so any later rewrite of app storage is detectable. Auditors can verify an exported evidence pack offline with one command.
 

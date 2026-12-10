@@ -53,7 +53,7 @@ PartGate stops counterfeit, recalled, or expired parts from being signed off in 
 
 **Full description:**
 
-PartGate is a compliance gate for maintenance, repair, and overhaul teams in aviation, medical devices, and industrial field service.
+PartGate is a compliance gate for aircraft maintenance, repair, and overhaul (MRO) teams. Its rules aren't aviation-specific, so it works for any regulated repair where parts must be traceable, such as medical-device service and industrial field maintenance.
 
 *What it checks before a repair can close*
 - Serial reuse across repairs (a common counterfeit signal)
